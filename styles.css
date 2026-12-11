@@ -45,7 +45,7 @@ main:focus, #dialog-title:focus { outline: none; }
 .hero { margin-top: 34px; display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; min-height: 342px; border: 1px solid #d4dfcf; border-radius: 23px; background: #e7efe2; overflow: hidden; }
 .hero-copy { padding: 39px 0 43px 49px; z-index: 1; }
 .eyebrow { font-size: 12px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; color: var(--green); }
-.hero h1 { font-size: clamp(38px, 5vw, 69px); line-height: .99; font-weight: 750; letter-spacing: -.075em; margin: 14px 0 17px; }
+.hero h1 { font-size: clamp(38px, 5vw, 69px); line-height: .99; font-weight: 700; letter-spacing: -.063em; margin: 14px 0 17px; }
 .hero-description { max-width: 430px; line-height: 1.55; color: #3c5041; font-size: 16px; }
 .hero-copy .button { margin-top: 23px; }
 .hero-art { height: 100%; min-height: 295px; display: grid; place-items: center; position: relative; isolation: isolate; background: radial-gradient(ellipse at center, #d9e8d0 0%, #e7efe2 71%); }

@@ -402,7 +402,7 @@ function selectField(field) {
   const isPerson = field === 'person';
   const label = isPerson ? 'Person' : 'Client';
   const options = optionsFor(field).map(id => `<option value="${id}"${flow[field] === id ? ' selected' : ''}>${isPerson ? person(id) : client(id)}</option>`).join('');
-  return `<label class="field" for="pick-${field}">${label}<select id="pick-${field}" name="${field}" required${!isPerson && !flow.person && flow.action !== 'give' ? ' disabled' : ''}><option value="">Choose a ${label.toLowerCase()}</option>${options}</select></label>`;
+  return `<div class="field"><label for="pick-${field}">${label}</label><select id="pick-${field}" name="${field}" required${!isPerson && !flow.person && flow.action !== 'give' ? ' disabled' : ''}><option value="">Choose a ${label.toLowerCase()}</option>${options}</select></div>`;
 }
 
 function roleChoices() {
@@ -496,10 +496,10 @@ function saveFlow() {
       const expiration = new Date(now.getTime() + request.days * 86_400_000);
       state().grants.push({ ...request, id: `temporary-${request.id}`, ends: expiration.toISOString() });
     }
-    message = `${person(request.person)}’s request for ${role(request.role).toLowerCase()} at ${client(request.client)} was ${state().decisions[request.id]}.`;
+    message = `${person(request.person)}’s request to ${role(request.role).toLowerCase()} for ${client(request.client)} was ${state().decisions[request.id]}.`;
   } else if (action === 'give') {
     state().grants.push({ id: `${personId}-${clientId}`, person: personId, client: clientId, role: roleId });
-    message = `${person(personId)} now has ${role(roleId).toLowerCase()} access for ${client(clientId)}.`;
+    message = `${person(personId)} can now ${role(roleId).toLowerCase()} for ${client(clientId)}.`;
   } else if (action === 'edit') {
     grant.role = roleId;
     message = `${person(personId)}’s direct access for ${client(clientId)} changed to ${role(roleId).toLowerCase()}.`;
@@ -589,6 +589,9 @@ dialog.addEventListener('close', () => {
 
 window.addEventListener('hashchange', () => {
   if (dialog.open) dialog.close();
+  clearTimeout(notificationTimer);
+  status.classList.remove('visible');
+  status.textContent = '';
   render();
 });
 
