@@ -1,0 +1,31 @@
+:root { --muted: #5f6877; }
+
+.concept-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; margin-top: 22px; padding: 14px 16px; background: var(--surface); }
+.concept-strip p, .scope-note p { margin-top: 4px; color: var(--secondary-ink); font-size: 13px; line-height: 1.45; }
+.title-actions { display: flex; flex: none; flex-wrap: wrap; gap: 7px; }
+.scope-note { margin-bottom: 16px; padding: 13px; }
+.scope-note .list-heading { margin-bottom: 4px; }
+.scope-note .permission-links { margin-top: 9px; }
+.permission-links { display: flex; flex-wrap: wrap; gap: 5px; padding: 0; list-style: none; }
+.permission-links a { display: block; padding: 4px 8px; border: 1px solid #dbe1ee; border-radius: 5px; background: var(--surface); color: var(--navy); font-size: 12px; text-decoration: none; }
+.permission-links a:hover { border-color: var(--teal-line); color: var(--teal); }
+.effective { display: grid; gap: 6px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+.effective h4 { margin: 0; color: var(--secondary-ink); font-size: 12px; font-weight: 600; }
+.grant-description a, .holder-row > a, .permission-role a { color: var(--teal); text-underline-offset: 3px; }
+.holder-row, .permission-role { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-inline: 12px; }
+.holder-row + .holder-row { border-top: 1px solid var(--line); }
+.holder-row .grant-row { flex: 1; padding: 5px 0; }
+.permission-role { min-height: 54px; padding-block: 8px; }
+.permission-role small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.retire-role { margin-top: 9px; color: var(--muted); font-size: 12px; }
+.field input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-input); background: var(--paper); color: var(--ink); font-size: 14px; font-weight: 400; box-shadow: 0 1px 2px #0000000a; }
+.impact { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid #d6e8e5; border-radius: var(--radius); background: var(--teal-surface); color: var(--teal); font-size: 13px; line-height: 1.5; }
+.impact ul { display: grid; gap: 5px; padding: 0; list-style: none; }
+.impact li { padding-top: 5px; border-top: 1px solid #d6e8e5; }
+.impact small { display: block; font-size: 12px; }
+
+@media (max-width: 650px) {
+  .concept-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .holder-row { flex-wrap: wrap; gap: 0 10px; padding-top: 5px; }
+  .holder-row .grant-row { min-width: 185px; }
+}

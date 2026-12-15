@@ -1,6 +1,9 @@
 # Neo Access Studio
 
-An interactive usability prototype for managing people’s access to clients. The four experiences start from a person, a client, a guided action, or a request. They share five evaluation tasks and start with the same fictional data.
+Two interactive usability prototypes for managing people’s access to clients.
+
+- [Client access prototype](https://ch-michaelraver.github.io/neo-access-prototypes/) compares a person, a client, a guided action, and an access request as starting points.
+- [Roles and permissions prototype](https://ch-michaelraver.github.io/neo-access-prototypes/roles-and-permissions/) compares People, Clients, Roles, and Guided actions. Each experience connects a person’s client access to the roles and permissions that grant it. Changes to shared roles preview their effect across clients.
 
 ## Run it
 
