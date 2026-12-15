@@ -43,8 +43,8 @@ const requests = [
 const tasks = [
   { label: 'Find Maya’s access', text: 'Open Maya Chen’s profile and find which client she can edit plans for.', done: state => state.inspected },
   { label: 'Give Jordan access', text: 'Let Jordan Ellis view plans for Redwood Works.', done: state => state.grants.some(g => g.person === 'jordan' && g.client === 'redwood' && g.role === 'view') },
-  { label: 'Change Leon’s access', text: 'Let Leon Brooks only view plans for Cedar & Co.', done: state => state.grants.find(g => g.id === 'leon-cedar')?.role === 'view' },
-  { label: 'Remove Maya’s direct access', text: 'Remove Maya Chen’s direct access to Redwood Works. She should still be able to view plans through her team.', done: state => !state.grants.some(g => g.person === 'maya' && g.client === 'redwood') },
+  { label: 'Change Leon’s access', text: 'Let Leon Brooks only view plans for Cedar & Co.', done: state => state.grants.find(g => g.id === 'leon-cedar')?.role === 'view' && !state.grants.some(g => g.person === 'leon' && g.client === 'cedar' && g.role !== 'view') },
+  { label: 'Remove Maya’s direct access', text: 'Remove Maya Chen’s direct Edit plans access for Redwood Works. She should still be able to view plans through her team.', done: state => !state.grants.some(g => g.person === 'maya' && g.client === 'redwood' && g.role === 'edit' && !g.days) },
   { label: 'Approve Sam’s request', text: 'Approve Sam Rivera’s request to view plans for Northstar Foods for seven days.', done: state => state.decisions['sam-request'] === 'approved' },
 ];
 
@@ -87,10 +87,21 @@ function state() {
 
 function persist() {
   try {
+    states = { ...readStates(), [view.mode]: state() };
     localStorage.setItem(storageKey, JSON.stringify(states));
   } catch {
     return;
   }
+}
+
+function refreshIfChanged() {
+  const saved = readStates()[view.mode];
+  if (!saved || JSON.stringify(saved) === JSON.stringify(state())) return false;
+  states[view.mode] = saved;
+  if (dialog.open) dialog.close();
+  render();
+  announce('Access changed in another tab. Review the latest assignments before saving.');
+  return true;
 }
 
 function icon(name) {
@@ -308,6 +319,7 @@ function decisionBadge(decision) {
 function requestPage(id) {
   const request = requests.find(item => item.id === id);
   const decision = state().decisions[id];
+  const alreadyAssigned = !decision && existingAssignment(request.person, request.client, request.role);
   const back = view.mode === 'requests' ? route() : route('requests');
   return `<a class="back-link" href="${back}">← Access requests</a>
     ${pageTitle(`${person(request.person)}’s request`, 'Review what they need before deciding.')}
@@ -316,7 +328,8 @@ function requestPage(id) {
       <div><dt>What they can do</dt><dd><strong>${role(request.role)}</strong><small>${roles[request.role].detail}</small></dd></div>
       <div><dt>How long</dt><dd>${request.days} days from approval</dd></div>
       <div><dt>Why they need it</dt><dd>${request.reason}</dd></div></dl>
-      ${decision ? '' : `<div class="request-actions">${button('Deny request', 'deny', { id })}${button('Approve request', 'approve', { id, css: 'primary' })}</div>`}</section>`;
+      ${alreadyAssigned ? '<p class="result-note">This person already has the requested access for this client.</p>' : ''}
+      ${decision ? '' : `<div class="request-actions">${button('Deny request', 'deny', { id })}${alreadyAssigned ? '' : button('Approve request', 'approve', { id, css: 'primary' })}</div>`}</section>`;
 }
 
 function formatDate(value) {
@@ -354,7 +367,7 @@ function guide() {
       <div><dt>Clients</dt><dd>Does starting with a named client make it easier to see who can do what and avoid giving access to the wrong client? <a href="https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/best-practices" target="_blank" rel="noopener">Microsoft Entra least-privilege guidance</a></dd></div>
       <div><dt>Guided actions</dt><dd>Does answering one question at a time help first-time users choose the right access and catch mistakes before saving? <a href="https://design-system.service.gov.uk/patterns/check-answers/" target="_blank" rel="noopener">GOV.UK’s check answers pattern</a></dd></div>
       <div><dt>Requests</dt><dd>Can an approver use the client, reason, and access window to make a decision without investigating elsewhere? <a href="https://learn.microsoft.com/en-us/entra/id-governance/my-access-portal-overview" target="_blank" rel="noopener">Microsoft Entra My Access</a></dd></div></dl></section>
-    <section class="panel guide-section"><h2>Shared design choices</h2><p>Every experience supports cross-client browsing. Changes name the affected client, explain what the person will be able to do, and show how access was given. Taking away direct access can leave team access in place. Temporary requests expire automatically in the simulation.</p>
+    <section class="panel guide-section"><h2>Shared design choices</h2><p>A person can have several distinct roles for the same client. Changes name the affected client and role, and the access list shows how each role was given. Removing one role can leave access through other roles. Temporary requests expire automatically in the simulation.</p>
     <p>Plain language, visible options, and confirmation before saving follow <a href="https://www.nngroup.com/articles/ten-usability-heuristics/" target="_blank" rel="noopener">Nielsen Norman Group’s usability heuristics</a>. All roles and approvals are examples for evaluating the interface.</p></section>
   </article>`;
 }
@@ -363,6 +376,7 @@ const actionTitles = { give: 'Give access', edit: 'Change access', remove: 'Remo
 const stepTitles = { person: 'Who needs the change?', client: 'Which client?', role: 'What can they do?', review: 'Review the change' };
 
 function openFlow(trigger) {
+  if (refreshIfChanged()) return;
   const { action, id, person: personId, client: clientId } = trigger.dataset;
   const grant = ['edit', 'remove'].includes(action) ? state().grants.find(g => g.id === id) : undefined;
   const request = ['approve', 'deny'].includes(action) ? requests.find(item => item.id === id) : undefined;
@@ -386,6 +400,22 @@ function editableGrants() {
   return state().grants.filter(g => !g.days);
 }
 
+function existingAssignment(personId, clientId, roleId, exceptId) {
+  return displayedGrants().find(g => !g.team && g.id !== exceptId && g.person === personId && g.client === clientId && g.role === roleId);
+}
+
+function targetGrants() {
+  return editableGrants().filter(g => g.person === flow.person && g.client === flow.client);
+}
+
+function grantPicker() {
+  const grants = targetGrants();
+  if (grants.length < 2) return '';
+  const label = flow.action === 'edit' ? 'Access to change' : 'Access to remove';
+  const options = grants.map(g => `<option value="${g.id}"${flow.grant?.id === g.id ? ' selected' : ''}>${role(g.role)}</option>`).join('');
+  return `<div class="field"><label for="pick-grant">${label}</label><select id="pick-grant" name="grantId" required><option value="">Choose the access</option>${options}</select></div>`;
+}
+
 function optionsFor(field) {
   if (field === 'person') {
     return Object.keys(people).filter(id => flow.action === 'give' || editableGrants().some(g => g.person === id));
@@ -407,7 +437,8 @@ function roleChoices() {
 }
 
 function detailsForm(step) {
-  if (step === 'person' || step === 'client') return selectField(step);
+  if (step === 'person') return selectField(step);
+  if (step === 'client') return `${selectField(step)}${flow.action === 'give' ? '' : `<div id="grant-picker">${grantPicker()}</div>`}`;
   if (step === 'role') return `${selectedTarget()}${roleChoices()}`;
   const prefilled = flow.grant ? selectedTarget() : [
     flow.personFixed ? `<div class="selection-context"><strong>Person</strong><span>${person(flow.person)}</span></div>` : selectField('person'),
@@ -417,7 +448,8 @@ function detailsForm(step) {
 }
 
 function selectedTarget() {
-  return `<div class="selection-context"><strong>${person(flow.person)}</strong><span>${client(flow.client)}</span></div>`;
+  const current = flow.grant ? `<div class="selection-context"><strong>Access to change</strong><span>${role(flow.grant.role)}</span></div>` : '';
+  return `<div class="selection-context"><strong>${person(flow.person)}</strong><span>${client(flow.client)}</span></div>${current}`;
 }
 
 function reviewForm() {
@@ -429,7 +461,7 @@ function reviewForm() {
   const remaining = displayedGrants().filter(g => g.id !== grant?.id && g.person === personId && g.client === clientId);
   const change = action === 'give' ? role(flow.role) : action === 'edit' ? `${role(grant.role)} → ${role(flow.role)}` : `${role(grant.role)} will be removed`;
   const note = action === 'remove'
-    ? remaining.length ? `${person(personId)} keeps ${remaining.map(g => `<strong>${role(g.role)}</strong> ${g.team ? `through the ${g.team} team` : 'from a temporary approval'}`).join(' and ')} for ${client(clientId)}.` : `${person(personId)} will have no remaining access to ${client(clientId)}.`
+    ? remaining.length ? `${person(personId)} keeps ${remaining.map(g => `<strong>${role(g.role)}</strong> ${g.team ? `through the ${g.team} team` : g.days ? 'from a temporary approval' : 'through a direct assignment'}`).join(' and ')} for ${client(clientId)}.` : `${person(personId)} will have no remaining access to ${client(clientId)}.`
     : `${roles[flow.role].detail}${remaining.length ? ` Other access for ${client(clientId)} stays in place.` : ''}`;
   return `<dl class="summary"><div><dt>Person</dt><dd>${person(personId)}</dd></div><div><dt>Client</dt><dd>${client(clientId)}</dd></div><div><dt>Access</dt><dd>${change}</dd></div></dl><p class="result-note">${note}</p>`;
 }
@@ -453,18 +485,17 @@ function continueFlow(event) {
     saveFlow();
     return;
   }
-  if (step === 'details' || step === 'client') {
-    if (flow.action === 'give' && state().grants.some(g => !g.days && g.person === flow.person && g.client === flow.client)) {
-      showError('This person already has direct access for this client. Open their access details to change it.');
+  if (step === 'client' && flow.action !== 'give') {
+    const grants = targetGrants();
+    flow.grant = grants.length === 1 ? grants[0] : grants.find(g => g.id === flow.grant?.id);
+    if (!flow.grant) {
+      showError('Choose which access to change or remove.');
       return;
     }
-    if (flow.action !== 'give') {
-      flow.grant = editableGrants().find(g => g.person === flow.person && g.client === flow.client);
-      if (!flow.grant) {
-        showError('Choose a person and client with direct access to continue.');
-        return;
-      }
-    }
+  }
+  if ((step === 'details' || step === 'role') && existingAssignment(flow.person, flow.client, flow.role, flow.grant?.id)) {
+    showError('This person already has this access for this client. Choose a different role.');
+    return;
   }
   flow.index += 1;
   renderDialog();
@@ -478,9 +509,14 @@ function showError(message) {
 }
 
 function saveFlow() {
+  if (refreshIfChanged()) return;
   const now = new Date();
   const { action, person: personId, client: clientId, role: roleId, request, grant } = flow;
   let message;
+  if (action === 'approve' && existingAssignment(request.person, request.client, request.role)) {
+    showError('This person already has the requested access for this client. Close this dialog to return to the request.');
+    return;
+  }
   if (action === 'reset') {
     states[view.mode] = starterState();
     window.history.replaceState(null, '', route());
@@ -493,14 +529,14 @@ function saveFlow() {
     }
     message = `${person(request.person)}’s request to ${role(request.role).toLowerCase()} for ${client(request.client)} was ${state().decisions[request.id]}.`;
   } else if (action === 'give') {
-    state().grants.push({ id: `${personId}-${clientId}`, person: personId, client: clientId, role: roleId });
-    message = `${person(personId)} can now ${role(roleId).toLowerCase()} for ${client(clientId)}.`;
+    state().grants.push({ id: crypto.randomUUID(), person: personId, client: clientId, role: roleId });
+    message = `${person(personId)} received direct ${role(roleId).toLowerCase()} access for ${client(clientId)}.`;
   } else if (action === 'edit') {
     grant.role = roleId;
     message = `${person(personId)}’s direct access for ${client(clientId)} changed to ${role(roleId).toLowerCase()}.`;
   } else {
     state().grants = state().grants.filter(g => g.id !== grant.id);
-    message = `${person(personId)}’s direct access for ${client(clientId)} was removed.`;
+    message = `${person(personId)}’s direct ${role(grant.role).toLowerCase()} access for ${client(clientId)} was removed.`;
   }
   if (action !== 'reset') state().history.unshift({ message, time: now.toISOString() });
   persist();
@@ -564,6 +600,12 @@ dialog.addEventListener('click', event => {
 
 dialog.addEventListener('change', event => {
   const { name, value } = event.target;
+  if (name === 'grantId') {
+    flow.grant = targetGrants().find(g => g.id === value);
+    flow.role = '';
+    dialog.querySelector('#form-error').hidden = true;
+    return;
+  }
   if (flow[name] === value) return;
   flow[name] = value;
   dialog.querySelector('#form-error').hidden = true;
@@ -573,8 +615,9 @@ dialog.addEventListener('change', event => {
     flow.role = '';
   }
   if (name === 'client' && flow.action !== 'give') {
-    flow.grant = editableGrants().find(g => g.person === flow.person && g.client === flow.client);
+    flow.grant = undefined;
     flow.role = '';
+    dialog.querySelector('#grant-picker').innerHTML = grantPicker();
   }
 });
 
@@ -592,6 +635,7 @@ window.addEventListener('hashchange', () => {
 
 function recordProfileVisit() {
   if (view.page === 'person' && view.id === 'maya' && !state().inspected) {
+    states[view.mode] = readStates()[view.mode] ?? state();
     state().inspected = true;
     persist();
   }
