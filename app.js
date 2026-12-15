@@ -1,10 +1,10 @@
 'use strict';
 
 const experiences = {
-  people: { title: 'People', question: 'What can this person do?', description: 'Open a person’s profile to see what they can do for each client and where their access comes from.', icon: 'people', color: 'green', tab: 'People directory' },
-  clients: { title: 'Clients', question: 'Who can work on this client?', description: 'Open a client to see who can do what there. Give someone access right from the client’s roster.', icon: 'clients', color: 'blue', tab: 'Client directory' },
-  guided: { title: 'Guided actions', question: 'How do I make this change?', description: 'Choose what you need to do and answer one question at a time. Review the result before saving.', icon: 'guided', color: 'gold', tab: 'Actions' },
-  requests: { title: 'Requests', question: 'What needs my attention?', description: 'Start with requests waiting for a decision. See who needs access, why they need it, and for how long.', icon: 'requests', color: 'plum', tab: 'Request inbox' },
+  people: { title: 'People', question: 'What can this person do?', description: 'Open a person’s profile to see what they can do for each client and where their access comes from.', icon: 'people', tab: 'People directory' },
+  clients: { title: 'Clients', question: 'Who can work on this client?', description: 'Open a client to see who can do what there. Give someone access right from the client’s roster.', icon: 'clients', tab: 'Client directory' },
+  guided: { title: 'Guided actions', question: 'How do I make this change?', description: 'Choose what you need to do and answer one question at a time. Review the result before saving.', icon: 'guided', tab: 'Actions' },
+  requests: { title: 'Requests', question: 'What needs my attention?', description: 'Start with requests waiting for a decision. See who needs access, why they need it, and for how long.', icon: 'requests', tab: 'Request inbox' },
 };
 
 const people = {
@@ -169,7 +169,7 @@ function render(focus = true) {
 
 function home() {
   const cards = Object.entries(experiences).map(([id, item]) => `
-    <a class="experience-card ${item.color}" href="#${id}">
+    <a class="experience-card" href="#${id}">
       <span class="card-icon">${icon(item.icon)}</span>
       <h3>${item.title}</h3>
       <strong>${item.question}</strong>
@@ -177,24 +177,12 @@ function home() {
       <span class="card-link">Try ${item.title.toLowerCase()} <span aria-hidden="true">↗</span></span>
     </a>`).join('');
   return `
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <p class="eyebrow">Neo user management</p>
-        <h1 id="hero-title">A simpler way to<br class="hero-break"> manage access.</h1>
-        <p class="hero-description">Try four ways to give people access to the clients they work with, see what they can do, and change access when their work changes.</p>
-        <a class="button primary" href="#choose-title" data-jump>Explore the prototypes <span aria-hidden="true">↓</span></a>
+    <header class="page-title home-title">
+      <div>
+        <h1>A simpler way to manage access.</h1>
+        <p>Try four ways to give people access to the clients they work with, see what they can do, and change access when their work changes.</p>
       </div>
-      <div class="hero-art" aria-hidden="true">
-        <div class="art-board">
-          <div class="art-client">${clientMark('redwood')} <span><small>Client</small><strong>Redwood Works</strong></span></div>
-          <div class="art-access"><div class="art-access-title">Client access</div>
-            <div class="art-row">${avatar('maya')} <span>Maya Chen</span><span class="art-pill">Edit plans</span></div>
-            <div class="art-row">${avatar('priya')} <span>Priya Shah</span><span class="art-pill">View plans</span></div>
-          </div>
-          <div class="art-toast"><span aria-hidden="true">✓</span> Access updated</div>
-        </div>
-      </div>
-    </section>
+    </header>
     <section class="chooser" aria-labelledby="choose-title">
       <div class="section-heading"><div><h2 id="choose-title" tabindex="-1">Choose an experience</h2><p>Try the same tasks in each one to see which feels easiest.</p></div><a class="text-link" href="#guide">How to evaluate <span aria-hidden="true">↗</span></a></div>
       <div class="experience-grid">${cards}</div>
@@ -215,7 +203,7 @@ function experiencePage() {
   else if (page === 'client' && Object.hasOwn(clients, id)) content = clientPage(id);
   else if (page === 'request' && requests.some(request => request.id === id)) content = requestPage(id);
   else content = (Object.hasOwn(pages, current) ? pages[current] : pages[mode])();
-  return `<div class="experience-top ${item.color}">
+  return `<div class="experience-top">
     <div class="experience-label"><span class="card-icon">${icon(item.icon)}</span><strong>${item.title} experience</strong></div>
     <nav aria-label="Experience sections">${nav}</nav>
     <a class="text-link switch-link" href="#home">Switch experience <span aria-hidden="true">↗</span></a>
@@ -300,14 +288,21 @@ function inbox() {
   const pending = requests.filter(request => !state().decisions[request.id]);
   const reviewed = requests.filter(request => state().decisions[request.id]);
   function requestList(items) {
-    return `<ul class="list">${items.map(request => `<li class="list-row"><a class="row-link" href="${route('request', request.id)}">
-      ${avatar(request.person)}<span class="row-text"><strong>${person(request.person)}</strong><small>${client(request.client)} · ${role(request.role)}</small></span>
-      <span class="row-meta">${state().decisions[request.id] ?? `${request.days} days`}</span><span class="row-arrow" aria-hidden="true">›</span></a></li>`).join('')}</ul>`;
+    return `<ul class="list">${items.map(request => {
+      const decision = state().decisions[request.id];
+      return `<li class="list-row"><a class="row-link" href="${route('request', request.id)}">
+        ${avatar(request.person)}<span class="row-text"><strong>${person(request.person)}</strong><small>${client(request.client)} · ${role(request.role)}</small></span>
+        ${decision ? decisionBadge(decision) : `<span class="row-meta">${request.days} days</span>`}<span class="row-arrow" aria-hidden="true">›</span></a></li>`;
+    }).join('')}</ul>`;
   }
   return `${pageTitle('Access requests', 'Review temporary access requests and see what you’ve already decided.', button('+ Give access', 'give', { css: 'primary' }))}
     <section class="panel"><h2 class="panel-heading">Waiting for a decision <span>${pending.length}</span></h2>
     ${pending.length ? requestList(pending) : '<p class="empty">You’re all caught up.</p>'}</section>
     ${reviewed.length ? `<section class="panel"><h2 class="panel-heading">Reviewed</h2>${requestList(reviewed)}</section>` : ''}`;
+}
+
+function decisionBadge(decision) {
+  return `<span class="label-chip ${decision ?? 'pending'}">${decision ?? 'Waiting for review'}</span>`;
 }
 
 function requestPage(id) {
@@ -316,7 +311,7 @@ function requestPage(id) {
   const back = view.mode === 'requests' ? route() : route('requests');
   return `<a class="back-link" href="${back}">← Access requests</a>
     ${pageTitle(`${person(request.person)}’s request`, 'Review what they need before deciding.')}
-    <section class="panel request-detail"><span class="label-chip">${decision ?? 'Waiting for review'}</span>
+    <section class="panel request-detail">${decisionBadge(decision)}
       <dl class="summary"><div><dt>Client</dt><dd>${client(request.client)}</dd></div>
       <div><dt>What they can do</dt><dd><strong>${role(request.role)}</strong><small>${roles[request.role].detail}</small></dd></div>
       <div><dt>How long</dt><dd>${request.days} days from approval</dd></div>
@@ -445,7 +440,7 @@ function renderDialog() {
   const red = review && ['remove', 'deny', 'reset'].includes(flow.action);
   const title = step === 'review' && flow.index === 0 ? actionTitles[flow.action] : (stepTitles[step] ?? actionTitles[flow.action]);
   dialog.innerHTML = `<form id="change-form"><div class="dialog-top"><div>${flow.steps.length > 1 ? `<p class="eyebrow">${actionTitles[flow.action]} · Step ${flow.index + 1} of ${flow.steps.length}</p>` : ''}<h2 id="dialog-title" tabindex="-1">${title}</h2></div>
-      ${button('Close', 'cancel', { css: 'quiet' })}</div>
+      <button type="button" class="close-button" data-action="cancel" aria-label="Close">×</button></div>
       <div class="dialog-content">${review ? reviewForm() : detailsForm(step)}<p class="form-error" id="form-error" role="alert" hidden></p></div>
       <div class="dialog-actions">${button(flow.index > 0 ? 'Back' : 'Cancel', flow.index > 0 ? 'previous' : 'cancel')}
       ${button(review ? actionTitles[flow.action] : 'Continue', 'next', { css: red ? 'danger' : 'primary', type: 'submit' })}</div></form>`;
