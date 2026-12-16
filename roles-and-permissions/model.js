@@ -19,6 +19,21 @@ export const permissions = {
   review: { name: 'Review plan findings', detail: 'Read and mark findings that need follow-up.', requires: 'view' },
   export: { name: 'Export plan summaries', detail: 'Download plan summaries to share outside Neo.', requires: 'view' },
   manage: { name: 'Manage client access', detail: 'Assign, change, or remove roles for a client.' },
+  'edi-read': { name: 'View EDI errors', detail: 'Read assigned feed errors.', tool: 'edi' },
+  'edi-edit': { name: 'Edit partner configuration', detail: 'Update a partner feed configuration.', tool: 'edi', requires: 'edi-read' },
+  'claim-read': { name: 'View claims', detail: 'Open a claim within the assigned scope.', tool: 'claims' },
+  'claim-edit': { name: 'Edit claims', detail: 'Update a claim within the assigned scope.', tool: 'claims', requires: 'claim-read' },
+  reassign: { name: 'Reassign claims', detail: 'Move work to another qualified examiner.', tool: 'claims' },
+  'claim-pay': { name: 'Release claim payments', detail: 'Release approved payments for assigned claims.', tool: 'claims' },
+  'member-lookup': { name: 'Look up members', detail: 'Submit an exact member lookup in Falcor.', tool: 'falcor' },
+  'restricted-vip': { name: 'View approved VIP records', detail: 'Open VIP records with an independently approved grant.', tool: 'falcor', requires: 'member-lookup' },
+  'restricted-risk': { name: 'View approved high-risk records', detail: 'See identifying fields for the approved high-risk group.', tool: 'falcor', requires: 'member-lookup' },
+  'insight-read': { name: 'View conversation insights', detail: 'Read authorized summaries, transcripts, and saved views.', tool: 'insights' },
+  'report-read': { name: 'View governed reports', detail: 'Open a de-identified report or examination sample.', tool: 'reporting' },
+  'broker-read': { name: 'View represented client reports', detail: 'Read reports for a client with a recorded representation relationship.', tool: 'reporting' },
+  'own-claim': { name: 'View own claim', detail: 'Open a claim through a recorded member or representative relationship.', tool: 'claims' },
+  'feed-write': { name: 'Write intake records', detail: 'Use a scoped service capability to write intake records.', tool: 'edi' },
+  bootstrap: { name: 'Make the first administrator assignment', detail: 'Initialize access in a fresh environment.', tool: 'platform' },
 };
 
 const teamGrants = [
@@ -28,13 +43,32 @@ const teamGrants = [
   { id: 'team-4', person: 'priya', client: 'northstar', role: 'benefits-reviewer', team: 'Benefits Support' },
 ];
 
+export const sampleRoles = {
+  'edi-analyst': { name: 'EDI analyst', code: 'ROLE-01', detail: 'Work on assigned feed errors with identifying fields masked.', permissions: ['edi-read'], data: 'masked', scopes: ['client', 'network'], emergency: 'Invoke' },
+  'edi-config': { name: 'EDI configuration author', code: 'ROLE-02', detail: 'Edit partner configuration for an assigned network.', parent: 'edi-analyst', permissions: ['edi-read', 'edi-edit'], data: 'masked', scopes: ['client', 'network'] },
+  'claims-examiner': { name: 'Claims examiner', code: 'CR-18', detail: 'Read and edit cases assigned through the Claims queue.', permissions: ['claim-read', 'claim-edit'], data: 'identified', scopes: ['client', 'network', 'team'], emergency: 'Invoke' },
+  'claims-lead': { name: 'Claims operations lead', code: 'CR-19', detail: 'Supervise work for a defined client and reassign cases.', parent: 'claims-examiner', permissions: ['claim-read', 'reassign'], data: 'masked', scopes: ['client', 'team'] },
+  'payment-analyst': { name: 'Payments analyst', code: 'CR-21', detail: 'Review and release payments in the assigned scope.', permissions: ['claim-read', 'claim-pay'], data: 'masked', scopes: ['client'] },
+  'falcor-associate': { name: 'Member services associate', code: 'CR-12', detail: 'Use Falcor after completing member-lookup training.', permissions: ['member-lookup'], data: 'identified', scopes: ['client', 'tool'], emergency: 'Invoke' },
+  'vip-reviewer': { name: 'VIP access group', detail: 'Look up VIP records within the client named in the approved grant.', permissions: ['member-lookup', 'restricted-vip'], data: 'identified', scopes: ['client'] },
+  'risk-reviewer': { name: 'High-risk access group', detail: 'See identifying fields for an approved high-risk member group.', permissions: ['member-lookup', 'restricted-risk'], data: 'identified', scopes: ['client'] },
+  'insights-reader': { name: 'Conversation reviewer', detail: 'Review masked conversations and derived summaries.', permissions: ['insight-read'], data: 'masked', scopes: ['client', 'tool'] },
+  'sample-auditor': { name: 'Examination auditor', code: 'CR-09', detail: 'Read an explicitly assigned examination sample.', permissions: ['claim-read', 'report-read'], data: 'masked', scopes: ['sample'] },
+  'cross-client-reviewer': { name: 'Cross-client reporting reviewer', detail: 'Review reports in the approved client set.', permissions: ['report-read'], data: 'none', scopes: ['bounded'], crossClient: true },
+  'broker-reporting': { name: 'Broker', code: 'CR-31', detail: 'See aggregate reports for represented clients.', permissions: ['broker-read'], data: 'none', scopes: ['client'] },
+  'member-self': { name: 'Member self-service', code: 'CR-32', detail: 'Read claims for a recorded member relationship.', permissions: ['own-claim'], data: 'identified', scopes: ['client'] },
+  'feed-service': { name: 'EDI intake service', code: 'CR-49', detail: 'Write only through a short-lived intake capability.', permissions: ['feed-write'], data: 'none', scopes: ['tool'] },
+  'fresh-admin': { name: 'Bootstrap administrator', code: 'CR-01', detail: 'First administrator assignment in a fresh environment.', permissions: ['bootstrap'], data: 'none', scopes: ['platform'], emergency: 'Bootstrap' },
+};
+
 export function starterState() {
   return {
     roles: {
+      ...structuredClone(sampleRoles),
       'plan-viewer': { name: 'Plan viewer', detail: 'Look up plan details during day-to-day work.', permissions: ['view'] },
       'plan-editor': { name: 'Plan editor', detail: 'Maintain and update plan drafts.', permissions: ['view', 'edit'] },
       'benefits-reviewer': { name: 'Benefits reviewer', detail: 'Review plan findings with the Benefits Support team.', permissions: ['view', 'review'] },
-      'access-manager': { name: 'Client access manager', detail: 'Manage who can work with a client.', permissions: ['manage'] },
+      'access-manager': { name: 'Client access manager', detail: 'Manage who can work with a client.', permissions: ['manage'], scopes: ['client', 'platform'] },
     },
     grants: [
       { id: 'maya-redwood', person: 'maya', client: 'redwood', role: 'plan-editor' },
@@ -47,8 +81,13 @@ export function starterState() {
   };
 }
 
-export function allGrants(state) {
-  return [...state.grants, ...teamGrants];
+export function allGrants(state, at = state.governance?.now ?? Date.now()) {
+  return [...state.grants, ...teamGrants].filter(grant => {
+    const identity = state.governance?.identities[grant.person];
+    return state.roles[grant.role] && (!grant.from || grant.from <= at) && (!grant.until || at < grant.until)
+      && (!grant.training || identity?.training?.[grant.training] > at)
+      && (!identity || (identity.status === 'active' && (!grant.team || !identity.moved)));
+  });
 }
 
 export function unique(values) {
@@ -56,17 +95,38 @@ export function unique(values) {
 }
 
 export function effectivePermissions(roles, grants) {
-  return unique(grants.flatMap(grant => roles[grant.role].permissions));
+  return unique(grants.flatMap(grant => resolvedPermissions(roles, grant.role)));
+}
+
+export function resolvedPermissions(roles, roleId) {
+  const visited = new Set();
+  const actions = [];
+  while (roles[roleId] && !visited.has(roleId)) {
+    visited.add(roleId);
+    actions.push(...roles[roleId].permissions);
+    roleId = roles[roleId].parent;
+  }
+  return unique(actions);
+}
+
+function inheritsFrom(roles, role, ancestor) {
+  const chain = new Set();
+  while (roles[role] && !chain.has(role)) {
+    if (role === ancestor) return true;
+    chain.add(role);
+    role = roles[role].parent;
+  }
+  return false;
 }
 
 export function difference(before, after) {
   return { added: after.filter(id => !before.includes(id)), removed: before.filter(id => !after.includes(id)) };
 }
 
-export function roleImpact(state, roleId, nextPermissions) {
+export function roleImpact(state, roleId, nextPermissions, parent = state.roles[roleId].parent) {
   const grants = allGrants(state);
-  const holders = grants.filter(grant => grant.role === roleId);
-  const nextRoles = { ...state.roles, [roleId]: { permissions: nextPermissions } };
+  const holders = grants.filter(grant => inheritsFrom(state.roles, grant.role, roleId));
+  const nextRoles = { ...state.roles, [roleId]: { permissions: nextPermissions, parent } };
   const holderPairs = new Map(holders.map(grant => [`${grant.person}:${grant.client}`, grant]));
   const affected = [...holderPairs.values()].map(({ person, client }) => {
     const assignments = grants.filter(grant => grant.person === person && grant.client === client);

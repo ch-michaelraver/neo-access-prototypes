@@ -1,4 +1,6 @@
-import { people, clients, permissions, starterState, allGrants, effectivePermissions, unique, difference, roleImpact, permissionError } from './model.js';
+import { clients, permissions, starterState, allGrants, effectivePermissions, unique, difference, roleImpact, permissionError } from './model.js';
+import { peoplePlus as people, ensureGovernance, roleTool, tools, work, validateDefinition, submitRequest } from './governance.js';
+import { actorBar, requestsScreen, accessScreen, governanceScreen, roleMetadata, roleMetadataSummary, handleGovernance, lookupHash } from './governance-ui.js';
 
 const experiences = {
   people: { title: 'People', tabs: 'People', icon: 'people', question: 'What can this person do?', detail: 'Open a person’s profile. Assign a role and follow it to the permissions it gives and the other people who use it.' },
@@ -9,11 +11,11 @@ const experiences = {
 
 const tasks = [
   { label: 'Look up Maya’s access', text: 'Open Maya Chen’s profile and explain which role lets her edit drafts for Redwood Works.', done: state => state.inspected },
-  { label: 'Give Jordan a role', text: 'Assign Plan viewer to Jordan Ellis for Redwood Works.', done: state => state.grants.some(g => g.person === 'jordan' && g.client === 'redwood' && g.role === 'plan-viewer') },
-  { label: 'Change Leon’s role', text: 'Change Leon Brooks to Plan viewer for Cedar & Co.', done: state => state.grants.find(g => g.id === 'leon-cedar')?.role === 'plan-viewer' },
+  { label: 'Give Jordan a role', text: 'Assign Plan viewer to Jordan Ellis for Redwood Works.', done: state => allGrants(state).some(g => g.person === 'jordan' && g.client === 'redwood' && g.role === 'plan-viewer') },
+  { label: 'Change Leon’s role', text: 'Change Leon Brooks to Plan viewer for Cedar & Co.', done: state => allGrants(state).some(g => g.person === 'leon' && g.client === 'cedar' && g.role === 'plan-viewer') },
   { label: 'Add a permission to a role', text: 'Add Export plan summaries to Plan viewer. Check who gains it before saving.', done: state => state.roles['plan-viewer']?.permissions.includes('export') },
   { label: 'Create a role', text: 'Create Review coordinator with View plans and Review plan findings.', done: state => Object.values(state.roles).some(role => role.name.toLowerCase() === 'review coordinator' && role.permissions.length === 2 && role.permissions.includes('view') && role.permissions.includes('review')) },
-  { label: 'Remove Maya’s direct role', text: 'Remove Maya’s direct Plan editor role for Redwood Works. Confirm she can still view plans through her team.', done: state => !state.grants.some(g => g.person === 'maya' && g.client === 'redwood' && g.role === 'plan-editor') },
+  { label: 'Remove Maya’s direct role', text: 'Remove Maya’s direct Plan editor role for Redwood Works. Confirm she can still view plans through her team.', done: state => !allGrants(state).some(g => g.person === 'maya' && g.client === 'redwood' && g.role === 'plan-editor') },
 ];
 
 const symbols = { people: '●', clients: '▦', roles: '▤', guided: '↗', permissions: '✓', give: '⊕', change: '↔', search: '⌕' };
@@ -26,6 +28,9 @@ let flow;
 let trigger;
 let notificationTimer;
 let states = readStates();
+let actor = 'admin';
+let lastResult;
+let auditResult;
 
 function readStates() {
   try {
@@ -36,7 +41,12 @@ function readStates() {
 }
 
 function state() {
-  return states[view.mode] ??= starterState();
+  const data = states[view.mode] ??= starterState();
+  if (!data.governance) {
+    ensureGovernance(data);
+    persist();
+  }
+  return data;
 }
 
 function persist() {
@@ -50,7 +60,7 @@ function persist() {
 
 function refreshIfChanged() {
   const saved = readStates()[view.mode];
-  if (!saved || JSON.stringify(saved) === JSON.stringify(state())) return false;
+  if (!saved?.governance || JSON.stringify(saved) === JSON.stringify(state())) return false;
   states[view.mode] = saved;
   if (dialog.open) dialog.close();
   render();
@@ -107,7 +117,7 @@ function title(heading, detail, actions = '') {
 }
 
 function home() {
-  return `${title('Manage people, roles, and permissions', 'Try four ways to give people access, see what they can do, and understand what changes when you update a role.')}
+  return `${title('Manage people, roles, and permissions', 'Try four ways to give people access, see what they can do, and understand what changes when you update a role.', '<a class="button primary" href="#people/requests">Try governed access</a>')}
     <section aria-labelledby="choose-title">
       <div class="section-heading"><div><h2 id="choose-title">Choose an experience</h2><p>Each starts with the same people, roles, and evaluation tasks.</p></div><a class="text-link" href="#guide">How to evaluate <span aria-hidden="true">↗</span></a></div>
       <div class="experience-grid">${Object.entries(experiences).map(([id, item]) => `<a class="experience-card" href="#${id}">
@@ -136,7 +146,8 @@ function guide() {
       <li>After removing Maya’s direct role, ask what she can still do, for which clients, and how she keeps that access.</li></ol>
       <p>The checklist records that Maya’s profile was opened. Ask participants to explain her access to confirm they understood it. Each experience stores its own fictional data in the current browser. Activity shows saved changes.</p></section>
     <section class="panel guide-section"><h2>What the prototype models</h2><p>A role groups permissions. A person can hold several distinct roles for the same client. The prototype combines permissions from their direct and team roles. A role can be used by multiple clients, so editing its permissions can affect people across clients.</p>
-      <p>The sample permissions are a fixed catalog of actions. Participants can choose which permissions a role grants, create and edit roles, and retire unused roles. The prototype simulates access changes in the browser.</p></section>
+      <p>The sample permissions are a fixed catalog of actions. Use Requests to approve changes from a different demo identity, then use Governance to stage and publish a role definition. Use the demo clock to exercise expiry and propagation. The prototype uses synthetic records and simulated controls.</p></section>
+    <section class="panel guide-section"><h2>Evaluate governance</h2><ol><li>Submit an EDI request as Jordan. Switch to the EDI lead and then the Privacy reviewer to approve it. Confirm the assignment on Jordan’s profile.</li><li>Use Check access to evaluate Nora’s assigned claim and Sam’s restricted member lookup. Inspect the resulting events in Governance → Audit as the Privacy reviewer.</li><li>Propose a version of Plan viewer, collect both approvals, then stage and publish it. Review consumer status and try a rollback proposal.</li></ol></section>
     <section class="panel guide-section"><h2>Design references</h2><p>Present choices in plain language, scope access to the work, and give people a chance to check the effect before committing. <a href="https://www.nngroup.com/articles/ten-usability-heuristics/">Nielsen Norman Group</a> · <a href="https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/best-practices">Microsoft Entra</a> · <a href="https://design-system.service.gov.uk/patterns/check-answers/">GOV.UK Design System</a></p></section></article>`;
 }
 
@@ -159,7 +170,7 @@ function render(focus = true) {
 function workspace() {
   const { mode, page, id } = view;
   const item = experiences[mode];
-  const screens = { people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided, activity };
+  const screens = { people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided, activity, requests: () => requestsScreen(state(), actor, route, id), check: () => accessScreen(actor, route, lastResult, id), governance: () => governanceScreen(state(), actor, route, id, auditResult) };
   const details = { person: [people, profile, 'people'], client: [clients, clientPage, 'clients'], role: [state().roles, rolePage, 'roles'], permission: [permissions, permissionPage, 'permissions'] };
   const detail = Object.hasOwn(details, page) && Object.hasOwn(details[page][0], id) ? details[page] : null;
   const current = detail ? detail[2] : Object.hasOwn(screens, page) ? page : mode;
@@ -168,13 +179,13 @@ function workspace() {
     state().inspected = true;
     persist();
   }
-  const tabs = [[mode, item.tabs], ['people', 'People'], ['clients', 'Clients'], ['roles', 'Roles'], ['permissions', 'Permissions'], ['activity', 'Activity']].filter(([key], i) => i === 0 || key !== mode);
+  const tabs = [[mode, item.tabs], ['people', 'People'], ['clients', 'Clients'], ['roles', 'Roles'], ['permissions', 'Permissions'], ['requests', 'Requests'], ['check', 'Check access'], ['governance', 'Governance'], ['activity', 'Activity']].filter(([key], i) => i === 0 || key !== mode);
   const contents = detail ? detail[1](id) : screens[current]();
   return `<div class="experience-top"><div class="experience-label"><span class="card-icon">${icon(item.icon)}</span><strong>${item.title} experience</strong></div>
     <nav aria-label="Experience sections">${tabs.map(([key, label]) => `<a href="${browse(key)}"${key === current ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
     <a class="text-link switch-link" href="#home">Switch experience <span aria-hidden="true">↗</span></a></div>
-    <a class="text-link mobile-tasks" href="#task-title" data-jump>Jump to evaluation tasks ↓</a>
-    <div class="work-grid"><div class="work-body">${contents}</div>${taskPanel()}</div>`;
+    ${actorBar(actor, state().governance)}
+    ${['requests', 'check', 'governance'].includes(current) ? `<div class="gov-workspace">${contents}</div>` : `<a class="text-link mobile-tasks" href="#task-title" data-jump>Jump to evaluation tasks ↓</a><div class="work-grid"><div class="work-body">${contents}</div>${taskPanel()}</div>`}`;
 }
 
 function directoryList(label, entries, layout = 'list') {
@@ -208,7 +219,7 @@ function clientDirectory() {
 function roleDirectory() {
   const roles = state().roles;
   const entries = Object.keys(roles).sort((a, b) => roles[a].name.localeCompare(roles[b].name)).map(id => directoryRow('role', id, html(roles[id].detail) || 'No description', plural(roles[id].permissions.length, 'permission')));
-  return `${title('Role catalog', 'A role groups permissions and can be assigned for any client.', button('+ Create role', 'create', {}, 'primary'))}${directoryList('Roles', entries)}`;
+  return `${title('Role catalog', 'Review shared role definitions and the scopes where each role can be assigned.', button('+ Create role', 'create', {}, 'primary'))}${directoryList('Roles', entries)}`;
 }
 
 function permissionDirectory() {
@@ -222,7 +233,10 @@ function permissionLinks(ids) {
 }
 
 function sourceLabel(grant) {
-  return grant.team ? `Via ${grant.team} team` : 'Assigned directly';
+  if (grant.team) return `Via ${grant.team} team`;
+  const end = grant.until ? ` · Ends ${new Date(grant.until).toLocaleString()}` : '';
+  const scope = grant.scope ? ` · ${grant.scope === 'bounded' ? 'Named clients' : grant.scope} · ${grant.environment}` : '';
+  return `${grant.source ?? 'Assigned directly'}${scope}${end}`;
 }
 
 function assignmentRows(grants, showRole = true) {
@@ -233,7 +247,7 @@ function assignmentRows(grants, showRole = true) {
 
 function accessPanel(kind, id, grants) {
   return `<section class="panel grant-group"><div class="grant-head">${picture(id, kind)}<h3>${reference(id, kind)}</h3></div>${assignmentRows(grants)}
-    <div class="effective"><h4>What they can do</h4>${permissionLinks(effectivePermissions(state().roles, grants))}</div></section>`;
+    <div class="effective"><h4>Permissions from active roles</h4>${permissionLinks(effectivePermissions(state().roles, grants))}</div></section>`;
 }
 
 function profile(id) {
@@ -260,7 +274,7 @@ function rolePage(id) {
   const clientsUsing = unique(holders.map(g => g.client));
   return `<a class="back-link" href="${browse('roles')}">← Role catalog</a>
     ${title(name(id, 'role'), html(role.detail) || 'Shared role', button('Edit role', 'edit', { role: id }) + button('+ Assign role', 'give', { role: id }, 'primary'))}
-    <section class="panel scope-note"><h2 class="list-heading">Permissions in this role</h2><p>A change to this role can affect access for ${peopleCount(unique(holders.map(g => g.person)).length)} across ${plural(clientsUsing.length, 'client')}.</p>${permissionLinks(role.permissions)}</section>
+    <section class="panel scope-note"><h2 class="list-heading">Permissions in this role</h2><p>A change to this role can affect access for ${peopleCount(unique(holders.map(g => g.person)).length)} across ${plural(clientsUsing.length, 'client')}.</p>${permissionLinks(role.permissions)}${roleMetadataSummary(role, id)}${role.parent && state().roles[role.parent] ? `<p>Specializes ${reference(role.parent, 'role')}</p>` : ''}</section>
     <h2 class="list-heading">Who has this role</h2>
     ${clientsUsing.map(client => `<section class="panel grant-group"><div class="grant-head">${picture(client, 'client')}<h3>${reference(client, 'client')}</h3></div>
       ${holders.filter(g => g.client === client).map(g => `<div class="holder-row">${reference(g.person, 'person')}${assignmentRows([g], false)}</div>`).join('')}</section>`).join('') || '<p class="panel empty">Nobody has this role yet.</p>'}
@@ -291,7 +305,7 @@ function guided() {
 }
 
 function activity() {
-  const list = state().history.map(item => `<li class="activity-row"><div><strong>${html(item.message)}</strong><small>${new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(item.time))}</small></div></li>`).join('');
+  const list = [...state().governance.events, ...state().history].map(item => `<li class="activity-row"><div><strong>${html(item.message)}</strong><small>${new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(item.at ?? item.time))}</small></div></li>`).join('');
   return `${title('Access activity', 'Review role and permission changes made in this experience.')}
     <section class="panel">${list ? `<ul class="list">${list}</ul>` : '<p class="empty">Saved changes will appear here.</p>'}</section>`;
 }
@@ -302,11 +316,11 @@ const stepNames = { person: 'Who needs the change?', client: 'Which client?', ro
 function openFlow(button) {
   if (refreshIfChanged()) return;
   const { action, id, person = '', client = '', role = '', permission = '' } = button.dataset;
-  const grant = state().grants.find(item => item.id === id);
+  const grant = allGrants(state()).find(item => item.id === id && !item.team);
   flow = {
     action, permission, grant, person: grant?.person ?? person, client: grant?.client ?? client,
     role: action === 'change' ? '' : role, personFixed: Boolean(person || grant), clientFixed: Boolean(client || grant),
-    roleFixed: Boolean(role), roleName: '', detail: '', selected: [], index: 0,
+    roleFixed: Boolean(role), roleName: '', detail: '', selected: [], meta: {}, index: 0,
   };
   if (action === 'retire' || action === 'reset' || (action === 'remove' && grant)) flow.steps = ['review'];
   else if (action === 'create') flow.steps = view.mode === 'guided' ? ['identity', 'permissions', 'review'] : ['definition', 'review'];
@@ -326,11 +340,12 @@ function loadRoleDraft() {
   const role = state().roles[flow.role];
   flow.roleName = role.name;
   flow.detail = role.detail;
+  flow.meta = { tool: roleTool(role), data: role.data, parent: role.parent, scopes: role.scopes, emergency: role.emergency, crossClient: role.crossClient };
   flow.selected = unique([...role.permissions, ...(flow.permission ? [flow.permission] : [])]);
 }
 
 function targetGrants() {
-  return state().grants.filter(g => g.person === flow.person && g.client === flow.client);
+  return allGrants(state()).filter(g => !g.team && g.person === flow.person && g.client === flow.client);
 }
 
 function grantPicker() {
@@ -343,10 +358,10 @@ function grantPicker() {
 
 function optionsFor(field) {
   if (field === 'person') {
-    return Object.keys(people).filter(id => flow.action === 'give' || state().grants.some(grant => grant.person === id));
+    return Object.keys(people).filter(id => flow.action === 'give' || allGrants(state()).some(grant => !grant.team && grant.person === id));
   }
   if (field === 'client') {
-    return Object.keys(clients).filter(id => flow.action === 'give' || state().grants.some(grant => grant.person === flow.person && grant.client === id));
+    return Object.keys(clients).filter(id => flow.action === 'give' || allGrants(state()).some(grant => !grant.team && grant.person === flow.person && grant.client === id));
   }
   return Object.keys(state().roles).filter(id => id !== flow.grant?.role && !state().roles[id].permissions.includes(flow.permission));
 }
@@ -375,7 +390,7 @@ function definitionFields() {
 function permissionChoices() {
   return `<fieldset class="role-choices"><legend>Permissions</legend>${Object.entries(permissions).map(([id, item]) => `<label class="role-choice">
     <input type="checkbox" name="permission" value="${id}"${flow.selected.includes(id) ? ' checked' : ''}>
-    <span><strong>${item.name}</strong><small>${item.detail}${item.requires ? ` Requires ${permissions[item.requires].name.toLowerCase()}.` : ''}</small></span></label>`).join('')}</fieldset>`;
+    <span><strong>${item.name}</strong><small>${item.detail}${item.requires ? ` Requires ${permissions[item.requires].name.toLowerCase()}.` : ''}</small></span></label>`).join('')}</fieldset>${roleMetadata(flow.meta, state().roles, flow.role)}`;
 }
 
 function permissionNames(ids) {
@@ -410,11 +425,11 @@ function assignmentReview() {
 function definitionReview() {
   const { action, role, roleName, selected } = flow;
   if (action === 'create') {
-    return `${summary([['New role', html(roleName)], ['Permissions', permissionNames(selected)]])}<p class="result-note">You can assign this role to people for a client after creating it.</p>`;
+    return `${summary([['New role', html(roleName)], ['Permissions', permissionNames(selected)]])}<p class="result-note">Submit the role for independent review and staged publication.</p>`;
   }
   const previous = state().roles[role];
   const changes = difference(previous.permissions, selected);
-  const { holders, affected } = roleImpact(state(), role, selected);
+  const { holders, affected } = roleImpact(state(), role, selected, flow.meta.parent);
   const holderCount = unique(holders.map(g => g.person)).length;
   const clientCount = unique(holders.map(g => g.client)).length;
   const affectedPeople = unique(affected.map(g => g.person)).length;
@@ -426,7 +441,12 @@ function definitionReview() {
     if (holderCount !== affectedPeople || clientCount !== affectedClients) text = `${usage} ${text}`;
   } else if (holders.length) text = `${usage} Their effective permissions stay the same after this edit.`;
   const impactRows = affected.map(item => `<li><strong>${name(item.person, 'person')}</strong> · ${name(item.client, 'client')}<small>${[item.added.length && `Gains ${permissionNames(item.added)}`, item.removed.length && `Loses ${permissionNames(item.removed)}`].filter(Boolean).join(' · ')}</small></li>`).join('');
+  const changedTools = unique([roleTool(previous), flow.meta.tool].filter(Boolean));
+  const affectedWork = Object.values(work).filter(item => changedTools.includes(item.tool));
   return `${summary([
+    ['Impact on tools', changedTools.map(id => tools[id]).join(', ')],
+    ['Example work queues', String(affectedWork.filter(item => item.queue).length)],
+    ['Data exposure', `${previous.data ?? 'none'} → ${flow.meta.data ?? 'none'}`],
     ['Role', previous.name === roleName ? html(roleName) : `${html(previous.name)} → ${html(roleName)}`],
     ...(changes.added.length ? [['Permissions added', permissionNames(changes.added)]] : []),
     ...(changes.removed.length ? [['Permissions removed', permissionNames(changes.removed)]] : []),
@@ -462,12 +482,12 @@ function renderDialog() {
   const step = flow.steps[flow.index];
   const reviewing = step === 'review';
   const action = actionNames[flow.action];
-  const finalLabel = ['edit', 'permission'].includes(flow.action) ? 'Save role' : action;
+  const finalLabel = flow.action === 'reset' ? action : 'Submit for approval';
   const heading = reviewing && flow.index === 0 ? action : stepNames[step] ?? action;
   const dangerous = reviewing && ['remove', 'retire', 'reset'].includes(flow.action);
   dialog.innerHTML = `<form><div class="dialog-top"><div>${flow.steps.length > 1 ? `<p class="eyebrow">${action} · Step ${flow.index + 1} of ${flow.steps.length}</p>` : ''}<h2 id="dialog-title" tabindex="-1">${heading}</h2></div>
     <button type="button" class="close-button" data-dialog="cancel" aria-label="Close">×</button></div>
-    <div class="dialog-content">${stepContent(step)}<p class="form-error" id="form-error" role="alert" hidden></p></div>
+    <div class="dialog-content">${stepContent(step)}${reviewing && flow.action !== 'reset' ? '<label class="field"><span>Reason for the change</span><input name="reason" maxlength="200" required></label>' : ''}<p class="form-error" id="form-error" role="alert" hidden></p></div>
     <div class="dialog-actions"><button type="button" class="button" data-dialog="${flow.index > 0 ? 'back' : 'cancel'}">${flow.index > 0 ? 'Back' : 'Cancel'}</button>
     <button type="submit" class="button ${dangerous ? 'danger' : 'primary'}">${reviewing ? finalLabel : 'Continue'}</button></div></form>`;
 }
@@ -488,7 +508,12 @@ function readForm(form) {
     if (flow.grant?.id !== selectedGrant?.id) flow.role = '';
     flow.grant = selectedGrant;
   }
-  if (form.querySelector('[name="permission"]')) flow.selected = fields.getAll('permission');
+  if (form.querySelector('[name="permission"]')) {
+    flow.selected = fields.getAll('permission');
+    flow.meta = { tool: fields.get('roleTool'), data: fields.get('roleData'), parent: fields.get('roleParent'),
+      emergency: fields.get('roleEmergency'), crossClient: fields.has('roleCross'),
+      scopes: [...fields.keys()].filter(key => key.startsWith('scope-')).map(key => key.slice(6)) };
+  }
 }
 
 function validateStep(step, previousRole) {
@@ -511,7 +536,11 @@ function validateStep(step, previousRole) {
     const duplicate = Object.entries(state().roles).some(([id, role]) => id !== flow.role && role.name.toLowerCase() === flow.roleName.toLowerCase());
     if (duplicate) return 'A role with that name already exists. Choose a different name.';
   }
-  if (step === 'definition' || step === 'permissions') return permissionError(flow.selected);
+  if (step === 'definition' || step === 'permissions') {
+    if (!flow.meta.scopes.length) return 'Choose at least one scope.';
+    if (flow.meta.crossClient !== flow.meta.scopes.includes('bounded')) return 'Select bounded scope together with the cross-client setting.';
+    return permissionError(flow.selected) || validateDefinition(state(), flow.role, { name: flow.roleName, ...flow.meta });
+  }
   return '';
 }
 
@@ -519,7 +548,7 @@ function advance(event) {
   event.preventDefault();
   const step = flow.steps[flow.index];
   if (step === 'review') {
-    save();
+    save(new FormData(event.target).get('reason'));
     return;
   }
   const previousRole = flow.role;
@@ -536,61 +565,52 @@ function advance(event) {
   dialog.querySelector('h2').focus();
 }
 
-function save() {
+function save(reason) {
   if (refreshIfChanged()) return;
-  const { action, role, roleName, detail, selected, person, client, grant } = flow;
+  const { action, role, roleName, detail, selected, person, client, grant, meta } = flow;
   const data = state();
-  let message;
-  let destination;
-  switch (action) {
-    case 'reset':
-      states[view.mode] = starterState();
-      destination = route();
-      message = 'Example data reset.';
-      break;
-    case 'give':
-      data.grants.push({ id: crypto.randomUUID(), person, client, role });
-      message = `${people[person].name} was assigned ${data.roles[role].name} for ${clients[client].name}.`;
-      break;
-    case 'change':
-      message = `${people[person].name}’s role for ${clients[client].name} changed from ${data.roles[grant.role].name} to ${data.roles[role].name}.`;
-      grant.role = role;
-      break;
-    case 'remove':
-      data.grants = data.grants.filter(item => item.id !== grant.id);
-      message = `${people[person].name}’s direct ${data.roles[grant.role].name} role was removed for ${clients[client].name}.`;
-      break;
-    case 'create': {
-      const id = crypto.randomUUID();
-      data.roles[id] = { name: roleName, detail, permissions: selected };
-      destination = route('role', id);
-      message = `${roleName} was created.`;
-      break;
-    }
-    case 'retire':
-      message = `${data.roles[role].name} was retired.`;
-      delete data.roles[role];
-      destination = browse('roles');
-      break;
-    default: {
-      const previous = data.roles[role];
-      const changes = difference(previous.permissions, selected);
-      const details = [
-        previous.name !== roleName && `renamed from ${previous.name}`,
-        changes.added.length && `added ${permissionNames(changes.added)}`,
-        changes.removed.length && `removed ${permissionNames(changes.removed)}`,
-      ].filter(Boolean).join(' · ');
-      data.roles[role] = { name: roleName, detail, permissions: selected };
-      message = details ? `${roleName} · ${details}` : `${roleName} was updated in the shared role catalog.`;
-      destination = route('role', role);
-    }
+  if (action === 'reset') {
+    states[view.mode] = starterState();
+    ensureGovernance(states[view.mode]);
+    lastResult = auditResult = undefined;
+    persist();
+    history.pushState(null, '', route());
+    dialog.close();
+    render();
+    announce('Example data reset.');
+    return;
   }
-  if (action !== 'reset') data.history.unshift({ message, time: new Date().toISOString() });
+  let input;
+  if (['give', 'change', 'remove'].includes(action)) {
+    const error = !['admin', 'edi', 'claims', 'security'].includes(actor) ? 'Switch to a granting role or submit your own access request in Requests.' : '';
+    if (error) { showFlowError(error); return; }
+    const target = action === 'remove' ? grant.role : role;
+    const next = { person, client, role: target, tool: roleTool(data.roles[target]), environment: grant?.environment ?? 'production',
+      scope: grant?.scope ?? 'client', scopeValue: grant?.scopeValue, clients: grant?.clients, resource: grant?.resource, until: grant?.until };
+    const requestLabel = `${{ give: 'Assign', change: 'Change to', remove: 'Remove' }[action]} ${data.roles[target].name}`;
+    input = { kind: action === 'give' ? 'grant' : action, grants: action === 'remove' ? [] : [next], replaces: grant?.id, before: grant, policyTool: roleTool(data.roles[target]),
+      label: `${requestLabel} · ${people[person].name} · ${clients[client].name}`, reason };
+  } else {
+    const target = role || crypto.randomUUID();
+    const after = action === 'retire' ? null : { ...(data.roles[role] ?? {}), ...meta, name: roleName, detail, permissions: selected };
+    input = { kind: 'definition', target, before: data.roles[role] ?? null, after, label: `${actionNames[action]} · ${roleName || data.roles[role].name}`, reason };
+  }
+  const result = submitRequest(data, input, actor);
+  if (result.error) {
+    showFlowError(result.error);
+    return;
+  }
   persist();
-  if (destination) history.pushState(null, '', destination);
   dialog.close();
+  history.pushState(null, '', route('requests', result.request.id));
   render();
-  announce(message);
+  announce('Change submitted for approval.');
+}
+
+function showFlowError(message) {
+  const notice = dialog.querySelector('#form-error');
+  notice.textContent = message;
+  notice.hidden = false;
 }
 
 function announce(message) {
@@ -654,11 +674,50 @@ dialog.addEventListener('close', () => {
 });
 
 window.addEventListener('hashchange', () => {
+  lastResult = auditResult = undefined;
   if (dialog.open) dialog.close();
   clearTimeout(notificationTimer);
   status.classList.remove('visible');
   status.textContent = '';
   render();
+});
+
+main.addEventListener('submit', async event => {
+  const { govern: action, id } = event.target.dataset;
+  if (!action) return;
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.target, event.submitter));
+  if (action === 'lookup') data.hash = await lookupHash(data.lookup);
+  if (refreshIfChanged()) return;
+  const result = handleGovernance(state(), actor, action, id, data, lastResult);
+  if (result.error) {
+    const previous = event.target.querySelector('.form-error');
+    const notice = previous ?? document.createElement('p');
+    notice.className = 'form-error';
+    notice.setAttribute('role', 'alert');
+    notice.textContent = result.error;
+    if (!previous) event.target.prepend(notice);
+    return;
+  }
+  if (result.actor) {
+    actor = result.actor;
+    lastResult = auditResult = undefined;
+  }
+  if (result.result) lastResult = result.result;
+  else if (action !== 'open') lastResult = undefined;
+  if (result.auditResult) auditResult = result.auditResult;
+  if (action !== 'actor') persist();
+  if (result.destination) history.pushState(null, '', route(...result.destination));
+  render(false);
+  if (result.message) announce(result.message);
+});
+
+main.addEventListener('change', event => {
+  const form = event.target.form;
+  if (form?.dataset.govern === 'actor') form.requestSubmit();
+  if (event.target.name === 'scope' && form?.dataset.govern) {
+    for (const node of form.querySelectorAll('[data-scope-field]')) node.hidden = node.dataset.scopeField !== event.target.value;
+  }
 });
 
 render(false);
