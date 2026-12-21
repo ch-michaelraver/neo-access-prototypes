@@ -106,6 +106,23 @@ body.workforce.rail-collapsed { --rail-width: 72px; }
 .workspace-tabs a:hover { color: var(--teal); }
 .workspace-tabs a[aria-current] { border-color: var(--teal-line); color: var(--ink); font-weight: 600; }
 
+.profile-clients { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 16px; }
+.profile-clients a[aria-current] { border-color: var(--teal-line); background: var(--teal-surface); color: var(--ink); font-weight: 600; }
+.profile-access-note { max-width: 670px; margin-bottom: 14px; color: var(--secondary-ink); font-size: 13px; line-height: 1.5; }
+.profile-access-panel { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.profile-permissions, .profile-assignments { min-width: 0; }
+.profile-permissions { padding: 14px 16px; border-right: 1px solid var(--line); }
+.profile-permissions h3, .profile-assignments h3 { font-size: 14px; font-weight: 600; }
+.profile-permissions dl { margin-top: 8px; }
+.profile-permissions dl div { padding: 8px 0; }
+.profile-permissions dl div + div { border-top: 1px solid var(--line); }
+.profile-permissions dt a { color: var(--ink); font-weight: 500; }
+.profile-permissions dd { margin-top: 3px; font-size: 12px; color: var(--secondary-ink); }
+.profile-permissions a { text-underline-offset: 3px; }
+.profile-permissions p { margin-top: 8px; color: var(--secondary-ink); }
+.profile-assignments h3 { padding: 14px 12px 4px; }
+.profile-assignments .grant-row { flex-wrap: wrap; }
+
 .dashboard { display: grid; gap: 38px; }
 .dashboard-greeting h1 { font-size: 24px; line-height: 1.3; letter-spacing: -.3px; }
 .dashboard-role { display: inline-block; margin-top: 12px; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--pill); background: var(--surface); color: var(--secondary-ink); font-size: 12px; }
@@ -160,6 +177,8 @@ body.workforce.rail-collapsed { --rail-width: 72px; }
   .workforce main.container { width: calc(100% - 28px); padding-top: 19px; }
   .workforce-context { gap: 7px; padding-inline: 12px; }
   .workspace-tabs { column-gap: 12px; margin-bottom: 16px; }
+  .profile-access-panel { grid-template-columns: minmax(0, 1fr); }
+  .profile-permissions { border-right: 0; border-bottom: 1px solid var(--line); }
   .workforce .panel-tools { flex-wrap: wrap; }
 }
 

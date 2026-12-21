@@ -24,11 +24,11 @@ const sections = {
   people: { path: 'users', title: 'Users', area: 'users' },
   clients: { path: 'clients', title: 'Clients', area: 'users' },
   requests: { path: 'requests', title: 'Requests', area: 'users' },
-  check: { path: 'check-access', title: 'Check access', area: 'users' },
   roleActions: { path: 'role-actions', title: 'Actions', area: 'roles' },
   roles: { path: 'roles', title: 'Roles', area: 'roles' },
   permissions: { path: 'permissions', title: 'Permissions', area: 'roles' },
   governance: { path: 'governance', title: 'Governance', area: 'roles' },
+  check: { path: 'access-simulation', title: 'Access simulation', area: 'roles', parent: 'governance' },
   activity: { path: 'activity', title: 'Activity', area: 'roles' },
 };
 const details = { person: 'people', client: 'clients', role: 'roles', permission: 'permissions' };
@@ -46,17 +46,18 @@ const collapse = document.querySelector('#toggle-rail');
 const actorKey = 'neo-workforce-access-actor';
 
 function resolveView(hash) {
-  const [segment, id] = hash.slice(1).split('/');
+  const [segment, id, client] = hash.slice(1).split('/');
+  if (segment === 'check-access') return { mode: 'guided', page: 'people', area: 'users' };
   const section = Object.hasOwn(routeSections, segment) ? routeSections[segment] : areas.users.landing;
   const { area } = sections[section];
   const detail = id && Object.keys(details).find(key => details[key] === section);
   const page = section === areas[area].landing ? 'guided' : detail || section;
-  return { mode: 'guided', page, area, id };
+  return { mode: 'guided', page, area, id, client };
 }
 
-function makeRoute({ area }, page, id) {
+function makeRoute({ area }, page, id, client) {
   const section = sections[details[page] ?? page] ?? sections[areas[area].landing];
-  return `#${section.path}${id ? `/${id}` : ''}`;
+  return `#${section.path}${id ? `/${id}` : ''}${client ? `/${client}` : ''}`;
 }
 
 function getActor() {
@@ -85,7 +86,7 @@ function canRunAction(actor, action) {
 
 function workspace({ view, current, actor, data, route, contents }) {
   const area = areas[view.area];
-  const active = current === 'guided' ? area.landing : current;
+  const active = current === 'guided' ? area.landing : sections[current].parent ?? current;
   const identity = actors[actor];
   const label = `Signed in as ${identity.name}`;
   document.querySelector('#role-context').textContent = identity.duty;
@@ -101,7 +102,7 @@ function workspace({ view, current, actor, data, route, contents }) {
     else link.removeAttribute('aria-current');
   }
   if (view.area === 'dashboard') return contents;
-  const tabs = Object.entries(sections).filter(([, section]) => section.area === view.area);
+  const tabs = Object.entries(sections).filter(([, section]) => section.area === view.area && !section.parent);
   return `<div class="app-section">
     <div class="workspace-label">${area.title}</div>
     <nav class="workspace-tabs" aria-label="${area.title}">${tabs.map(([id, tab]) => `<a href="${route(id)}"${id === active ? ' aria-current="page"' : ''}>${tab.title}</a>`).join('')}</nav>
@@ -153,7 +154,7 @@ function landingPage(context) {
   if (view.area === 'dashboard') return dashboard(context);
   const managingUsers = view.area === 'users';
   const link = managingUsers
-    ? { href: route('check'), symbol: 'people', heading: 'Check someone’s access', detail: 'See whether they can perform an action on a work item.' }
+    ? { href: route('people'), symbol: 'people', heading: 'View someone’s access', detail: 'Find a person and see what their roles allow for a client.' }
     : { href: route('roles'), symbol: 'roles', heading: 'Browse roles', detail: 'See permissions, assignments, and published versions.' };
   const show = action => ['give', 'change', 'remove'].includes(action) === managingUsers && canRunAction(actor, action);
   return `${title('What would you like to do?', 'Choose a task and follow the steps.')}${actionGrid({ show, link })}`;
@@ -199,6 +200,8 @@ startAccessWorkspace({
   getActor,
   onActorChange,
   canRunAction,
+  scopeProfilesByClient: true,
+  canSimulateAccess: actor => actor === 'security',
   renderWorkspace: workspace,
   renderGuided: landingPage,
 });

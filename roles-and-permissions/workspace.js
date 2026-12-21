@@ -1,5 +1,5 @@
-import { clients, permissions, starterState, allGrants, effectivePermissions, unique, difference, roleImpact, permissionError } from './model.js';
-import { peoplePlus as people, ensureGovernance, roleTool, tools, work, validateDefinition, submitRequest } from './governance.js';
+import { clients, permissions, starterState, allGrants, effectivePermissions, resolvedPermissions, unique, difference, roleImpact, permissionError } from './model.js';
+import { peoplePlus as people, ensureGovernance, environments, grantCoversClient, roleTool, scopeTypes, tools, work, validateDefinition, submitRequest } from './governance.js';
 import { requestsScreen, accessScreen, governanceScreen, roleMetadata, roleMetadataSummary, handleGovernance, lookupHash } from './governance-ui.js';
 
 export function startAccessWorkspace(options) {
@@ -80,8 +80,8 @@ export function startAccessWorkspace(options) {
     return html(catalog[id].name);
   }
 
-  function route(page = '', id = '') {
-    return options.makeRoute(view, page, id);
+  function route(page = '', id = '', client = '') {
+    return options.makeRoute(view, page, id, client);
   }
 
   function browse(page) {
@@ -115,7 +115,13 @@ export function startAccessWorkspace(options) {
 
   function workspace() {
     const { mode, page, id } = view;
-    const screens = { people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided, activity, requests: () => requestsScreen(state(), actor, route, id), check: () => accessScreen(actor, route, lastResult, id), governance: () => governanceScreen(state(), actor, route, id, auditResult) };
+    const simulation = options.canSimulateAccess ? { allowed: options.canSimulateAccess(actor) } : null;
+    const screens = {
+      people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided, activity,
+      requests: () => requestsScreen(state(), actor, route, id),
+      check: () => accessScreen(route, lastResult, id, simulation),
+      governance: () => governanceScreen(state(), actor, route, id, auditResult, simulation),
+    };
     const details = { person: [people, profile, 'people'], client: [clients, clientPage, 'clients'], role: [state().roles, rolePage, 'roles'], permission: [permissions, permissionPage, 'permissions'] };
     const detail = Object.hasOwn(details, page) && Object.hasOwn(details[page][0], id) ? details[page] : null;
     const current = detail ? detail[2] : Object.hasOwn(screens, page) ? page : mode;
@@ -145,7 +151,10 @@ export function startAccessWorkspace(options) {
   function directory() {
     const grants = allGrants(state());
     const entries = Object.keys(people).sort((a, b) => people[a].name.localeCompare(people[b].name)).map(id => {
-      const count = unique(grants.filter(grant => grant.person === id).map(grant => grant.client)).length;
+      const assignments = grants.filter(grant => grant.person === id);
+      const count = options.scopeProfilesByClient
+        ? Object.keys(clients).filter(client => assignments.some(grant => grantCoversClient(grant, client))).length
+        : unique(assignments.map(grant => grant.client)).length;
       return directoryRow('person', id, people[id].job, count ? plural(count, 'client') : 'No client access', picture(id, 'person'));
     });
     return `${title('People directory', 'Find a person and see their roles and permissions across clients.', button('+ Assign role', 'give', {}, 'primary'))}${directoryList('People', entries)}`;
@@ -183,10 +192,10 @@ export function startAccessWorkspace(options) {
     return `${grant.source ?? 'Assigned directly'}${scope}${end}`;
   }
 
-  function assignmentRows(grants, showRole = true) {
+  function assignmentRows(grants, { showRole = true, describe = sourceLabel, canChange = grant => !grant.team } = {}) {
     return grants.map(grant => `<div class="grant-row"><div class="grant-description">
-      ${showRole ? `<strong>${reference(grant.role, 'role')}</strong>` : ''}<small>${sourceLabel(grant)}</small></div>
-      ${grant.team ? '' : `<div class="row-actions">${button('Change role', 'change', { id: grant.id }, 'quiet')}${button('Remove', 'remove', { id: grant.id }, 'quiet')}</div>`}</div>`).join('');
+      ${showRole ? `<strong>${reference(grant.role, 'role')}</strong>` : ''}<small>${describe(grant)}</small></div>
+      ${canChange(grant) ? `<div class="row-actions">${button('Change role', 'change', { id: grant.id }, 'quiet')}${button('Remove', 'remove', { id: grant.id }, 'quiet')}</div>` : ''}</div>`).join('');
   }
 
   function accessPanel(kind, id, grants) {
@@ -194,8 +203,50 @@ export function startAccessWorkspace(options) {
       <div class="effective"><h4>Permissions from active roles</h4>${permissionLinks(effectivePermissions(state().roles, grants))}</div></section>`;
   }
 
+  function profileRoleSource(grant) {
+    const direct = ['Governed request', 'Published example'].includes(grant.source) ? 'Assigned directly' : grant.source;
+    const source = grant.team ? `Via ${grant.team} team` : direct ?? 'Assigned directly';
+    let scope = grant.resource ? 'Specific work only' : grant.scope === 'client' ? '' : scopeTypes[grant.scope];
+    if (grant.scope === 'bounded') scope = (grant.clients ?? []).map(id => clients[id]?.name).filter(Boolean).join(', ');
+    if (grant.scope === 'platform') scope = 'All clients';
+    const ends = grant.until ? `Ends ${new Date(grant.until).toLocaleString()}` : '';
+    return [source, scope, ends].filter(Boolean).map(html).join(' · ');
+  }
+
+  function profileAccessPanel(environment, grants, showEnvironment) {
+    const roles = state().roles;
+    const permissionsByRole = unique(grants.map(grant => grant.role)).map(id => [id, resolvedPermissions(roles, id)]);
+    const permissionRows = Object.keys(permissions).map(id => {
+      const sources = permissionsByRole.filter(([, ids]) => ids.includes(id)).map(([role]) => name(role, 'role'));
+      return sources.length ? `<div><dt>${reference(id, 'permission')}</dt><dd>${sources.join(', ')}</dd></div>` : '';
+    }).join('');
+    const heading = showEnvironment ? `${environments[environment]} access` : 'Permissions from active roles';
+    const canChange = grant => !grant.team && !['bounded', 'platform'].includes(grant.scope);
+    return `<section class="panel profile-access-panel">
+      <div class="profile-permissions"><h3>${heading}</h3>
+        ${permissionRows ? `<dl>${permissionRows}</dl>` : '<p>These roles have no listed permissions.</p>'}</div>
+      <div class="profile-assignments"><h3>Active roles</h3>${assignmentRows(grants, { describe: profileRoleSource, canChange })}</div>
+    </section>`;
+  }
+
   function profile(id) {
     const grants = allGrants(state()).filter(g => g.person === id);
+    if (options.scopeProfilesByClient) {
+      const clientIds = Object.keys(clients);
+      const selected = Object.hasOwn(clients, view.client)
+        ? view.client : clientIds.find(client => grants.some(grant => grantCoversClient(grant, client)));
+      const active = grants.filter(grant => grantCoversClient(grant, selected));
+      const groups = Object.keys(environments).map(environment => {
+        const matching = active.filter(grant => (grant.environment ?? 'production') === environment);
+        return matching.length ? profileAccessPanel(environment, matching, environment !== 'production' || active.length !== matching.length) : '';
+      }).join('');
+      const empty = selected ? `No active roles for ${name(selected, 'client')}.` : 'Choose a client to see this person’s access.';
+      return `<a class="back-link" href="${browse('people')}">← People directory</a>
+        ${title(name(id, 'person'), people[id].job, button('+ Assign role', 'give', { person: id, client: selected ?? '' }, 'primary'))}
+        <h2 class="list-heading">Access by client</h2>
+        <nav class="profile-clients" aria-label="Client access">${clientIds.map(client => `<a class="button" href="${route('person', id, client)}"${client === selected ? ' aria-current="true"' : ''}>${name(client, 'client')}</a>`).join('')}</nav>
+        ${groups ? `<p class="profile-access-note">Access to specific records can depend on work assignments or privacy rules.</p>${groups}` : `<p class="panel empty">${empty}</p>`}`;
+    }
     return `<a class="back-link" href="${browse('people')}">← People directory</a>
       ${title(name(id, 'person'), people[id].job, button('+ Assign role', 'give', { person: id }, 'primary'))}
       <h2 class="list-heading">Access by client</h2>
@@ -221,7 +272,7 @@ export function startAccessWorkspace(options) {
       <section class="panel scope-note"><h2 class="list-heading">Permissions in this role</h2><p>A change to this role can affect access for ${peopleCount(unique(holders.map(g => g.person)).length)} across ${plural(clientsUsing.length, 'client')}.</p>${permissionLinks(role.permissions)}${roleMetadataSummary(role, id)}${role.parent && state().roles[role.parent] ? `<p>Specializes ${reference(role.parent, 'role')}</p>` : ''}</section>
       <h2 class="list-heading">Who has this role</h2>
       ${clientsUsing.map(client => `<section class="panel grant-group"><div class="grant-head">${picture(client, 'client')}<h3>${reference(client, 'client')}</h3></div>
-        ${holders.filter(g => g.client === client).map(g => `<div class="holder-row">${reference(g.person, 'person')}${assignmentRows([g], false)}</div>`).join('')}</section>`).join('') || '<p class="panel empty">Nobody has this role yet.</p>'}
+        ${holders.filter(g => g.client === client).map(g => `<div class="holder-row">${reference(g.person, 'person')}${assignmentRows([g], { showRole: false })}</div>`).join('')}</section>`).join('') || '<p class="panel empty">Nobody has this role yet.</p>'}
       <div class="retire-role">${holders.length ? '<p>Remove the role from its assignments before retiring it.</p>' : button('Retire role', 'retire', { role: id }, 'quiet')}</div>`;
   }
 
@@ -636,8 +687,10 @@ export function startAccessWorkspace(options) {
     const { govern: action, id } = event.target.dataset;
     if (!action) return;
     event.preventDefault();
+    const simulation = options.canSimulateAccess && ['check', 'lookup', 'open'].includes(action);
     const data = Object.fromEntries(new FormData(event.target, event.submitter));
     if (action === 'lookup') data.hash = await lookupHash(data.lookup);
+    if (simulation && (!options.canSimulateAccess(actor) || !event.target.isConnected)) return;
     if (refreshIfChanged()) return;
     const result = handleGovernance(state(), actor, action, id, data, lastResult);
     if (result.error) {

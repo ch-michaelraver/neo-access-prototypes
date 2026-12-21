@@ -475,10 +475,13 @@ export function changeAssignment(state, actor, id, subject, reason, environment)
   return '';
 }
 
+export function grantCoversClient(grant, client) {
+  return grant.scope === 'bounded' ? grant.clients?.includes(client) : grant.scope === 'platform' || grant.client === client;
+}
+
 function scopeMatches(grant, resource, id, environment, identity) {
   if ((grant.environment ?? 'production') !== environment || (grant.resource && grant.resource !== id)) return false;
-  const hasClient = grant.scope === 'bounded' ? grant.clients?.includes(resource.client) : grant.scope === 'platform' || grant.client === resource.client;
-  if (!hasClient) return false;
+  if (!grantCoversClient(grant, resource.client)) return false;
   if (grant.scope === 'tool') return grant.tool === resource.tool;
   if (grant.scope === 'team') return identity?.team === grant.scopeValue;
   if (grant.scope === 'network') return grant.scopeValue === (resource.network ?? defaultNetwork[resource.client]);

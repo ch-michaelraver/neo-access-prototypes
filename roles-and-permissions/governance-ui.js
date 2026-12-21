@@ -142,9 +142,13 @@ function toolAccessFields(lookupMode) {
     ${checkbox('mfa', 'Demo session has completed MFA', true)}${checkbox('login', 'Refresh demo SSO session', true)}${checkbox('suspicious', 'Simulate an unusual sign-in location')}`;
 }
 
-export function accessScreen(actor, route, result, id) {
+export function accessScreen(route, result, id, simulation) {
+  const back = simulation ? `<a class="back-link" href="${route('governance', 'controls')}">← Enforcement</a>` : '';
+  if (simulation && !simulation.allowed) return `${back}${heading('Access simulation', 'Switch to the Security official in the account menu to run simulated access checks.')}`;
   const isLookup = id === 'lookup';
-  return `${heading('Check access', 'Run an access decision using a synthetic work item or an exact member lookup.')}
+  const title = simulation ? 'Access simulation' : 'Check access';
+  const description = simulation ? 'Test how policy responds to sample records and sign-in conditions.' : 'Run an access decision using a synthetic work item or an exact member lookup.';
+  return `${back}${heading(title, description)}
     <nav class="gov-subnav" aria-label="Access check"><a href="${route('check')}"${!isLookup ? ' aria-current="page"' : ''}>Work item</a><a href="${route('check', 'lookup')}"${isLookup ? ' aria-current="page"' : ''}>Member lookup</a></nav>
     ${card(isLookup ? 'Falcor member lookup' : 'Work item decision', `${isLookup ? '<p>Try Sam Rivera with DEMO-101, DEMO-102, or DEMO-103.</p>' : '<p>The work item supplies its client. Try Nora and CLM-101 for an assigned claim.</p>'}
       ${form(isLookup ? 'lookup' : 'check', toolAccessFields(isLookup), primary(isLookup ? 'Submit member lookup' : 'Evaluate access'))}`)}
@@ -178,9 +182,9 @@ function identities(state, actor) {
     ${card('Standing eligibility', list(g.eligibility.map(item => `${escape(names[item.person])} · ${escape(state.roles[item.role]?.name ?? item.role)} · ${escape(clientNames[item.client])} · ${duration(item.maxHours)} maximum`)))}</div></div>`;
 }
 
-function workQueues(state, actor, route) {
+function workQueues(state, actor, route, simulation) {
   const g = state.governance;
-  return `${heading('Work queues', 'Access to assigned records follows the work item and its current owner.', link(route('check'), 'Check a work item', true))}
+  return `${heading('Work queues', 'Access to assigned records follows the work item and its current owner.', simulation ? '' : link(route('check'), 'Check a work item', true))}
     ${card('Claims and EDI assignments', list(Object.entries(g.assignments).map(([id, person]) => `<div><strong>${escape(work[id].label)}</strong><small>${escape(clientNames[work[id].client])} · ${escape(peoplePlus[person]?.name ?? 'Unassigned')}</small></div>${work[id].sample ? badge('Examination sample') : ''}`)))}
     ${['claims', 'edi'].includes(actor) ? card('Reassign or complete work', form('work', `${select('resource', 'Work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.queue && item.tool === actor))))}${select('person', 'Assign to', { '': 'Unassign or complete', ...names }, '', false)}${select('environment', 'Environment', environments, 'production')}${input('reason', 'Reason')}`, primary('Save queue assignment'))) : ''}`;
 }
@@ -227,19 +231,20 @@ function audit(state, actor, route, result) {
     ${card('Recent evidence', eventList.join(''))}`;
 }
 
-function controls(state, actor) {
+function controls(state, actor, route, simulation) {
   const g = state.governance;
-  return `${heading('Enforcement simulation', 'Exercise the same fail-closed cases a production service must enforce.')}
+  const openSimulator = simulation?.allowed ? link(route('check'), 'Open access simulator', true) : '';
+  return `${heading('Enforcement simulation', 'Exercise the same fail-closed cases a production service must enforce.', openSimulator)}
     ${card('Control status', detailsList([['Identity directory', g.available ? 'Available' : 'Unavailable'], ['Signature verification', g.controls.signature ? 'Trusted demo key' : 'Verification failure'], ['Database roles', g.controls.database ? 'Scopes isolated' : 'Privilege verification failed']]))}
     ${actor === 'security' ? card('Test a failure', form('control', `${select('control', 'Control', { available: 'Identity directory', signature: 'Role and policy signature verification', database: 'Database role isolation' })}${select('status', 'Test outcome', { valid: 'Healthy', failed: 'Fail closed' })}`, primary('Set demo control state'))) : ''}
     ${actor === 'security' ? card('Initialize a fresh environment', form('first-admin', `${select('environment', 'Environment', environments, 'staging')}${select('person', 'First access administrator', names, 'maya')}${input('reason', 'Reason')}`, primary('Record first administrator grant'))) : ''}
     ${card('Production verification', '<p>This prototype simulates policy outcomes. Production controls require authorization at the request and data layers, an independently held signing key, verified snapshots, audience-bound sessions, isolated database privileges, and tamper-evident audit delivery to monitoring.</p>')}`;
 }
 
-export function governanceScreen(state, actor, route, id, auditResult) {
+export function governanceScreen(state, actor, route, id, auditResult, simulation) {
   const [area = 'policies', toolId] = (id ?? 'policies').split('-');
   const selected = Object.hasOwn(areas, area) ? area : 'policies';
-  const screens = { policies: () => policies(state, actor, route, toolId), identities: () => identities(state, actor), work: () => workQueues(state, actor, route), releases: () => releases(state, actor, route), privacy: () => privacy(state, actor, route), audit: () => audit(state, actor, route, auditResult), controls: () => controls(state, actor) };
+  const screens = { policies: () => policies(state, actor, route, toolId), identities: () => identities(state, actor), work: () => workQueues(state, actor, route, simulation), releases: () => releases(state, actor, route), privacy: () => privacy(state, actor, route), audit: () => audit(state, actor, route, auditResult), controls: () => controls(state, actor, route, simulation) };
   return `<nav class="gov-subnav" aria-label="Governance sections">${Object.entries(areas).map(([key, label]) => `<a href="${route('governance', key)}"${key === selected ? ' aria-current="page"' : ''}>${escape(label)}</a>`).join('')}</nav>${screens[selected]()}`;
 }
 
