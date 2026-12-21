@@ -30,6 +30,7 @@ const sections = {
   permissions: { path: 'permissions', title: 'Permissions', area: 'roles' },
   governance: { path: 'governance', title: 'Governance', area: 'roles' },
   check: { path: 'access-simulation', title: 'Access simulation', area: 'roles', parent: 'governance' },
+  scenarios: { path: 'test-scenarios', title: 'Test scenarios', area: 'roles', parent: 'governance' },
   activity: { path: 'activity', title: 'Activity', area: 'roles' },
 };
 const details = { person: 'people', client: 'clients', role: 'roles', permission: 'permissions' };
@@ -41,15 +42,19 @@ const areas = {
 const routeSections = Object.fromEntries(Object.entries(sections).map(([key, { path }]) => [path, key]));
 const accountDialog = document.querySelector('#account-dialog');
 const accountButton = document.querySelector('#account-button');
+const verificationDialog = document.querySelector('#verification-dialog');
 const suiteDialog = document.querySelector('#suite-dialog');
 const suiteButton = document.querySelector('#switch-suite');
 const collapse = document.querySelector('#toggle-rail');
 const actorKey = 'neo-workforce-access-actor';
 const environmentKey = 'neo-workforce-access-environment';
+const verificationResults = { success: '', failure: 'We couldn’t verify your identity. Try again to continue.', expired: 'Your verification expired. Start a new verification to continue.' };
+let verificationResult = 'success';
 
 function resolveView(hash) {
   const [segment, id, client] = hash.slice(1).split('/');
   if (segment === 'check-access') return { mode: 'guided', page: 'people', area: 'users' };
+  if (segment === 'governance' && id === 'oversight-coverage') return { mode: 'guided', page: 'scenarios', area: 'roles', id: 'lookup-coverage' };
   const section = Object.hasOwn(routeSections, segment) ? routeSections[segment] : areas.users.landing;
   const { area } = sections[section];
   const detail = id && Object.keys(details).find(key => details[key] === section);
@@ -100,6 +105,28 @@ function onEnvironmentChange(environment) {
   }
 }
 
+function verifyIdentity() {
+  const error = document.querySelector('#verification-error');
+  error.hidden = true;
+  error.textContent = '';
+  verificationDialog.returnValue = '';
+  verificationDialog.showModal();
+  return new Promise(resolve => {
+    const form = verificationDialog.querySelector('form');
+    const verify = event => {
+      if (event.submitter?.value !== 'verify' || verificationResult === 'success') return;
+      event.preventDefault();
+      error.textContent = verificationResults[verificationResult];
+      error.hidden = false;
+    };
+    form.addEventListener('submit', verify);
+    verificationDialog.addEventListener('close', () => {
+      form.removeEventListener('submit', verify);
+      resolve(verificationDialog.returnValue === 'verify');
+    }, { once: true });
+  });
+}
+
 function canRunAction(actor, action) {
   if (action === 'give') return ['admin', 'security', 'edi', 'claims'].includes(actor);
   return ['admin', 'security'].includes(actor);
@@ -115,7 +142,7 @@ function workspace({ view, current, actor, environment, data, route, contents })
   document.querySelector('#scope-chip').hidden = !(current === 'people' || current === 'roles') || Boolean(view.id);
   document.querySelector('#account-title').textContent = identity.name;
   document.querySelector('#account-duty').textContent = identity.duty;
-  document.querySelector('#session-controls').innerHTML = actorBar(actor, data.governance, environment);
+  document.querySelector('#session-controls').innerHTML = `${actorBar(actor, data.governance, environment)}<a class="button" id="open-test-scenarios" href="${route('scenarios')}">Test scenarios</a>`;
   accountButton.setAttribute('aria-label', label);
   accountButton.title = label;
   accountButton.textContent = identity.name[0];
@@ -156,7 +183,6 @@ function dashboard({ actor, environment, data, route }) {
   return `<div class="dashboard">
     <section class="dashboard-greeting" aria-labelledby="dashboard-greeting">
       <h1 id="dashboard-greeting">Welcome back, ${escape(identity.name)}</h1>
-      <p class="dashboard-role">Acting as <strong>${escape(identity.duty)}</strong></p>
     </section>
     <section class="dashboard-section" aria-labelledby="dashboard-queue">
       <div class="dashboard-section-heading"><h2 id="dashboard-queue">Your work queue</h2>${approvals.length ? `<a class="text-link" href="${route('requests')}">View requests <span aria-hidden="true">→</span></a>` : ''}</div>
@@ -201,6 +227,9 @@ suiteGrid.innerHTML = suites.map(suite => {
 suiteGrid.querySelector('[aria-current]').addEventListener('click', () => suiteDialog.close());
 showDialog(suiteDialog, suiteButton);
 showDialog(accountDialog, accountButton);
+accountDialog.addEventListener('click', event => {
+  if (event.target.closest('#open-test-scenarios')) accountDialog.close();
+});
 
 collapse.addEventListener('click', () => {
   const collapsed = document.body.classList.toggle('rail-collapsed');
@@ -223,6 +252,11 @@ startAccessWorkspace({
   onActorChange,
   getEnvironment,
   onEnvironmentChange,
+  verifyIdentity,
+  getVerificationResult: () => verificationResult,
+  setVerificationResult(result) {
+    if (Object.hasOwn(verificationResults, result)) verificationResult = result;
+  },
   canRunAction,
   scopeProfilesByClient: true,
   advancedGovernance: true,

@@ -1,7 +1,7 @@
 import { enableDemoControls, enablePhiLookup } from './demo-controls.js';
 import { clients, permissions, starterState, allGrants, effectivePermissions, resolvedPermissions, unique, difference, roleImpact, permissionError } from './model.js';
-import { actors, peoplePlus as people, ensureGovernance, environments, grantCoversClient, roleTool, scopeTypes, tools, work, validateDefinition, submitRequest } from './governance.js';
-import { requestsScreen, accessScreen, governanceScreen, roleMetadata, roleMetadataSummary, handleGovernance, lookupHash } from './governance-ui.js';
+import { actors, peoplePlus as people, ensureGovernance, environments, grantCoversClient, grantsInEnvironment, roleTool, scopeTypes, tools, work, validateDefinition, submitRequest } from './governance.js';
+import { requestsScreen, accessScreen, governanceScreen, testScenarios, roleMetadata, roleMetadataSummary, handleGovernance, lookupHash } from './governance-ui.js';
 
 export function startAccessWorkspace(options) {
   const symbols = { people: '●', clients: '▦', roles: '▤', guided: '↗', permissions: '✓', give: '⊕', change: '↔', search: '⌕' };
@@ -48,7 +48,7 @@ export function startAccessWorkspace(options) {
   }
 
   function workspaceGrants() {
-    return allGrants(state()).filter(grant => !environment || (grant.environment ?? 'production') === environment);
+    return grantsInEnvironment(state(), environment);
   }
 
   function refreshIfChanged() {
@@ -126,10 +126,11 @@ export function startAccessWorkspace(options) {
     const simulation = options.canSimulateAccess ? { allowed: options.canSimulateAccess(actor), advanced: options.advancedGovernance } : null;
     const screens = {
       people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided,
-      activity: () => options.renderActivity?.({ actor, data: state(), route, title }) ?? activity(),
+      activity: () => options.renderActivity?.({ actor, environment, data: state(), route, title }) ?? activity(),
       requests: () => requestsScreen(state(), actor, route, id, environment),
       check: () => accessScreen(route, lastResult, id, simulation, environment),
       governance: () => governanceScreen(state(), actor, route, id, auditResult, simulation, environment),
+      scenarios: () => testScenarios(state(), actor, route, id, environment, options.getVerificationResult?.()),
     };
     const details = { person: [people, profile, 'people'], client: [clients, clientPage, 'clients'], role: [state().roles, rolePage, 'roles'], permission: [permissions, permissionPage, 'permissions'] };
     const detail = Object.hasOwn(details, page) && Object.hasOwn(details[page][0], id) ? details[page] : null;
@@ -731,10 +732,20 @@ export function startAccessWorkspace(options) {
       announce(`Environment switched to ${environments[environment]}.`);
       return;
     }
+    if (action === 'verification-outcome' && options.setVerificationResult) {
+      options.setVerificationResult(data.outcome);
+      render(false);
+      announce('Verification scenario updated.');
+      return;
+    }
     if (environment) data.environment = environment;
     if (action === 'lookup') data.hash = await lookupHash(data.lookup);
     if (simulation && (!options.canSimulateAccess(actor) || !event.target.isConnected)) return;
     if (refreshIfChanged()) return;
+    if (options.verifyIdentity && ['activate', 'breakglass', 'bootstrap'].includes(action)) {
+      if (!await options.verifyIdentity() || !event.target.isConnected || refreshIfChanged()) return;
+      data.stepup = 'on';
+    }
     const result = handleGovernance(state(), actor, action, id, data, lastResult);
     if (result.error) {
       const previous = event.target.querySelector('.form-error');

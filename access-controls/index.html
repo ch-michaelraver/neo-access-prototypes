@@ -47,6 +47,19 @@
     <header class="dialog-top"><div><h2 id="account-title">Account</h2><p id="account-duty"></p></div><button type="button" class="close-button" aria-label="Close account">×</button></header>
     <div id="session-controls" class="dialog-content"></div>
   </dialog>
+  <dialog id="verification-dialog" class="workforce-dialog" aria-labelledby="verification-title">
+    <form method="dialog">
+      <header class="dialog-top"><h2 id="verification-title">Verify your identity</h2></header>
+      <div class="dialog-content">
+        <p>This request requires an additional sign-in check. Continue to verify your identity.</p>
+        <p id="verification-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-actions">
+        <button class="button" value="cancel" type="submit">Cancel</button>
+        <button class="button primary" value="verify" type="submit" autofocus>Verify and continue</button>
+      </div>
+    </form>
+  </dialog>
   <div id="status" class="status" role="status" aria-atomic="true"></div>
 </body>
 </html>

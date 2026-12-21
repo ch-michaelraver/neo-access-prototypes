@@ -3,7 +3,7 @@ import { clients, allGrants, effectivePermissions, permissions } from './model.j
 import {
   actors, peoplePlus, tools, environments, networks, defaultNetwork, scopeTypes, work, templates, roleTool, hours, day, record,
   submitRequest, decideRequest, releaseRole, advanceClock, identityChange, recertify, changeAssignment, completeBootstrap, checkReportReach,
-  checkAccess, accessText, logDecision, lookup, replay, breakGlassUsage, proposeDemoControl, queueDemoIdentity, narrowCapability, synchronizeDemoConsumer, bootstrapNominees, queueAssignments, requestEnvironment, requestInEnvironment,
+  checkAccess, accessText, logDecision, lookup, replay, breakGlassUsage, proposeDemoControl, queueDemoIdentity, narrowCapability, synchronizeDemoConsumer, bootstrapNominees, queueAssignments, requestEnvironment, requestInEnvironment, grantsInEnvironment, eventsInEnvironment,
 } from './governance.js';
 
 const areas = { policies: 'Policies', identities: 'Identities', work: 'Work queues', releases: 'Publishing & tools', privacy: 'Privacy', audit: 'Audit', controls: 'Enforcement' };
@@ -47,6 +47,33 @@ const number = (name, label, value, min, max) => input(name, label, value, `type
 const isApprover = actor => ['edi', 'claims', 'privacy'].includes(actor);
 const editable = actor => ['admin', 'security'].includes(actor);
 const environmentPicker = (active, selected = 'production') => active ? '' : select('environment', 'Environment', environments, selected);
+const requestLabels = { grant: 'Access request', bulk: 'Team template', eligibility: 'Standing eligibility', activate: 'Activate eligibility', breakglass: 'Break-glass', bootstrap: 'Bootstrap', capability: 'Service capability' };
+
+function eligibleActivations(state, actor, environment) {
+  const person = actors[actor].person;
+  return state.governance.eligibility.map((item, index) => ({ ...item, index })).filter(item => (!person || item.person === person)
+    && (!environment || (item.environment ?? 'production') === environment));
+}
+
+export function availableRequestTypes(state, actor, environment) {
+  if (!environment) return requestLabels;
+  const g = state.governance;
+  const person = actors[actor].person;
+  const workforce = person && g.identities[person]?.status === 'active';
+  const grantor = ['admin', 'security', 'edi', 'claims'].includes(actor);
+  const grants = grantsInEnvironment(state, environment);
+  const emergency = (actor === 'admin' || workforce) && grants.some(grant =>
+    (!person || grant.person === person) && state.roles[grant.role]?.emergency === 'Invoke');
+  const bootstrap = !g.bootstrap[environment] && bootstrapNominees(g, environment).includes(actor)
+    && !grants.some(grant => grant.role === 'fresh-admin');
+  return {
+    ...(workforce || grantor ? { grant: 'Request access' } : {}),
+    ...(workforce && eligibleActivations(state, actor, environment).length ? { activate: 'Activate temporary access' } : {}),
+    ...(editable(actor) ? { bulk: requestLabels.bulk, eligibility: requestLabels.eligibility, capability: requestLabels.capability } : {}),
+    ...(emergency ? { breakglass: 'Emergency access' } : {}),
+    ...(bootstrap ? { bootstrap: requestLabels.bootstrap } : {}),
+  };
+}
 
 export function actorBar(actor, g, environment) {
   return `<section class="gov-toolbar" aria-label="Prototype controls">${form('actor', select('actor', 'Act as', Object.fromEntries(Object.entries(actors).map(([id, entry]) => [id, `${entry.name} · ${entry.duty}`])), actor), '')}
@@ -89,30 +116,31 @@ function requestForm(state, actor, kind, activeEnvironment) {
     <fieldset class="gov-options" data-scope-field="bounded" hidden><legend>Clients for bounded access</legend>${Object.entries(clientNames).map(([id, label]) => checkbox(`client-${id}`, label)).join('')}</fieldset>`;
   const why = input('reason', 'Reason and business need');
   const environment = environmentPicker(activeEnvironment, kind === 'bootstrap' ? 'staging' : 'production');
+  const stepup = activeEnvironment ? '' : checkbox('stepup', 'Complete demo step-up authentication');
   if (kind === 'bulk') return form(kind, `${select('template', 'Team template', display(templates))}${environment}${why}`, primary('Submit template for approval'));
   if (kind === 'capability') return form(kind, `${select('person', 'Service or agent', { intake: names.intake, agent: names.agent })}${select('resource', 'Resource', { 'INTAKE-01': 'Intake staging record' })}${select('action', 'Action', { edit: 'Write intake record' })}${environment}${number('minutes', 'Capability lifetime (minutes)', 10, 1, 30)}${why}`, primary('Request scoped capability'));
-  if (kind === 'bootstrap') return form(kind, `${environment}${number('duration', 'Recovery window (hours)', 1, 1, 2)}${checkbox('stepup', 'Complete demo step-up authentication')}${why}`, primary('Request bootstrap activation'));
+  if (kind === 'bootstrap') return form(kind, `${environment}${number('duration', 'Recovery window (hours)', 1, 1, 2)}${stepup}${why}`, primary('Request bootstrap activation'));
   if (kind === 'activate') {
-    const items = g.eligibility.map((item, index) => ({ ...item, index })).filter(item => (!person || item.person === person) && (!activeEnvironment || !item.environment || item.environment === activeEnvironment));
-    return items.length ? form(kind, `${select('eligibility', 'Dormant eligibility', Object.fromEntries(items.map(item => [item.index, `${names[item.person]} · ${state.roles[item.role]?.name ?? item.role} · ${clientNames[item.client]} · up to ${duration(item.maxHours)}`])))}${environment}${number('duration', 'Hours of access', 4, 1, 24)}${checkbox('stepup', 'Complete demo step-up authentication')}${why}`, primary('Request activation')) : '<p class="empty">This identity has no eligibility. Request one before activating access.</p>';
+    const items = eligibleActivations(state, actor, activeEnvironment);
+    return items.length ? form(kind, `${select('eligibility', 'Dormant eligibility', Object.fromEntries(items.map(item => [item.index, `${names[item.person]} · ${state.roles[item.role]?.name ?? item.role} · ${clientNames[item.client]} · up to ${duration(item.maxHours)}`])))}${environment}${number('duration', 'Hours of access', 4, 1, 24)}${stepup}${why}`, primary('Request activation')) : '<p class="empty">There is no eligible access to activate.</p>';
   }
-  if (kind === 'breakglass') return form(kind, `${select('person', 'Person invoking access', person ? { [person]: names[person] } : known)}${select('resource', 'Exact work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.data !== 'none' && !item.source))))}${environment}${checkbox('stepup', 'Complete demo step-up authentication')}${why}`, primary('Invoke one-hour exception'));
+  if (kind === 'breakglass') return form(kind, `${select('person', 'Person invoking access', person ? { [person]: names[person] } : known)}${select('resource', 'Exact work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.data !== 'none' && !item.source))))}${environment}${stepup}${why}`, primary('Invoke one-hour exception'));
   return form(kind, `${select('person', 'Person', person ? { [person]: names[person] } : known)}${select('role', 'Role', roleName, 'edi-analyst')}${environment}${scopedFields}
     ${kind === 'eligibility' ? number('duration', 'Maximum hours per activation', 8, 1, 24) : `${input('start', 'Start (optional)', '', 'type="datetime-local"')}${number('duration', 'Hours of access (0 for standing)', 24, 0, 2160)}`}${why}`, primary(kind === 'eligibility' ? 'Request eligibility' : 'Submit access request'));
 }
 
 export function requestsScreen(state, actor, route, id, environment) {
   const g = state.governance;
-  const kinds = { grant: 'Access request', bulk: 'Team template', eligibility: 'Standing eligibility', activate: 'Activate eligibility', breakglass: 'Break-glass', bootstrap: 'Bootstrap', capability: 'Service capability' };
+  const kinds = availableRequestTypes(state, actor, environment);
   const request = g.requests.find(r => r.id === id);
   if (request && !requestInEnvironment(request, environment)) return `${heading('Access requests', 'This request belongs to another environment.')}${link(route('requests'), 'Back to review inbox')}`;
   if (request && (!actors[actor].person || request.requester === actor)) return requestDetail(state, actor, route, request, environment);
-  const selected = Object.hasOwn(kinds, id) ? id : 'grant';
+  const selected = Object.hasOwn(kinds, id) ? id : Object.keys(kinds)[0];
   const visible = g.requests.filter(req => requestInEnvironment(req, environment) && (!actors[actor].person || req.requester === actor));
-  if (request && actors[actor].person && request.requester !== actor) return heading('Access requests', 'This demo identity can view its own requests.');
+  if (request && actors[actor].person && request.requester !== actor) return heading('Access requests', 'You can view your own requests.');
   const cards = visible.length ? list(visible.map(req => `<div><a href="${route('requests', req.id)}">${escape(req.label)}</a><small>${escape(actorName(req.requester))} · ${date(req.submitted)}</small></div>${badge(statuses[req.status] ?? req.status, req.status)}`)) : '<p class="empty">Submitted changes appear here.</p>';
   return `${heading('Access requests', 'Request access, review assignments, or approve a role change.')}
-    <div class="gov-columns"><div>${card('Review inbox', cards)}</div><div>${card('New request', `<nav class="gov-subnav" aria-label="Request type">${Object.entries(kinds).map(([key, label]) => `<a href="${route('requests', key)}"${selected === key ? ' aria-current="page"' : ''}>${escape(label)}</a>`).join('')}</nav>${environment ? detailsList([['Environment', environments[environment]]]) : ''}${requestForm(state, actor, selected, environment)}`)}</div></div>`;
+    <div class="gov-columns"><div>${card('Review inbox', cards)}</div>${selected ? `<div>${card('New request', `<nav class="gov-subnav" aria-label="Request type">${Object.entries(kinds).map(([key, label]) => `<a href="${route('requests', key)}"${selected === key ? ' aria-current="page"' : ''}>${escape(label)}</a>`).join('')}</nav>${environment ? detailsList([['Environment', environments[environment]]]) : ''}${requestForm(state, actor, selected, environment)}`)}</div>` : ''}</div>`;
 }
 
 function requestDetail(state, actor, route, req, environment) {
@@ -158,7 +186,7 @@ function toolAccessFields(lookupMode, simulation, lookupTool, environment) {
 }
 
 export function accessScreen(route, result, id, simulation, environment) {
-  const back = simulation ? `<a class="back-link" href="${route('governance', 'controls')}">← Enforcement</a>` : '';
+  const back = simulation ? `<a class="back-link" href="${environment ? route('scenarios') : route('governance', 'controls')}">← ${environment ? 'Test scenarios' : 'Enforcement'}</a>` : '';
   if (simulation && !simulation.allowed) return `${back}${heading('Access simulation', 'Switch to the Security official in the account menu to run simulated access checks.')}`;
   const requestedTool = id?.startsWith('lookup-') ? id.slice(7) : '';
   const isLookup = id === 'lookup' || (simulation?.advanced && Object.hasOwn(phiLookupSystems, requestedTool));
@@ -193,6 +221,10 @@ function policies(state, actor, route, toolId) {
       ${number('grantMinutes', 'Grant propagation (minutes)', policy.grantMinutes, 0, 60)}${number('revokeMinutes', 'Revocation propagation (minutes)', policy.revokeMinutes, 0, 60)}${input('reason', 'Reason for policy change')}`, primary('Submit policy change'), selected) : detailsList(Object.entries(policy).map(([key, value]) => [key, Array.isArray(value) ? listNames(value) : String(value)])))}`;
 }
 
+function identityEventForm(g) {
+  return form('identity', `${select('person', 'Identity', identityNames(g))}${select('operation', 'Event', { join: 'Join or reactivate', move: 'Move teams', leave: 'Terminate and end sessions', train: 'Complete training', lapse: 'Training lapsed', rotate: 'Rotate service credential' })}${select('team', 'New team (for a move)', { Operations: 'Operations', 'Benefits Support': 'Benefits Support', Claims: 'Claims' })}${select('training', 'Training (for training events)', { edi: 'EDI', falcor: 'Falcor' })}`, primary('Apply identity event'));
+}
+
 function identities(state, actor, environment) {
   const g = state.governance;
   const rows = Object.entries(g.identities).map(([id, item]) => `<strong>${escape(names[id])}</strong><small>${escape(item.audience)} · ${escape(item.team)} · ${escape(item.status)} · ${escape(g.sessions[id] ?? 'No active session')}${item.owner ? ` · Owner ${escape(item.owner)} · Rotate by ${date(item.rotates)}` : ''}</small>`);
@@ -200,7 +232,7 @@ function identities(state, actor, environment) {
     && (!environment || (grant.environment ?? 'production') === environment));
   return `${heading('Identity and recertification', 'Review identity events, training status, and access that needs an owner’s attestation.')}
     <div class="gov-columns">${card('Identities', list(rows))}
-    <div>${['identity', 'security'].includes(actor) ? card('Record an identity event', form('identity', `${select('person', 'Identity', identityNames(g))}${select('operation', 'Event', { join: 'Join or reactivate', move: 'Move teams', leave: 'Terminate and end sessions', train: 'Complete training', lapse: 'Training lapsed', rotate: 'Rotate service credential' })}${select('team', 'New team (for a move)', { Operations: 'Operations', 'Benefits Support': 'Benefits Support', Claims: 'Claims' })}${select('training', 'Training (for training events)', { edi: 'EDI', falcor: 'Falcor' })}`, primary('Apply identity event'))) : ''}
+    <div>${!environment && ['identity', 'security'].includes(actor) ? card('Record an identity event', identityEventForm(g)) : ''}
     ${card('Recertification', reviewable.length && isApprover(actor) ? form('recertify', `${select('grant', 'Assignment', Object.fromEntries(reviewable.map(grant => [grant.id, `${names[grant.person]} · ${state.roles[grant.role]?.name ?? grant.role} · review by ${date(grant.reviewAt)}`])))}${input('reason', 'Review reason')}`, `<button type="submit" class="button" name="decision" value="revoke">Request revocation</button>${primary('Attest access', 'keep')}`) : reviewable.length ? list(reviewable.map(g => `${escape(names[g.person])} · Review by ${date(g.reviewAt)}`)) : '<p>No newly governed assignments are due for review.</p>')}
     ${editable(actor) ? card('Propose a relationship change', form('relationship', `${select('person', 'External identity', { broker: names.broker, caregiver: names.caregiver, member: names.member, ...(g.demo ? { provider: names.provider } : {}) })}${select('target', 'Relationship to record', { ...clientNames, 'DEMO-101': 'Synthetic member DEMO-101', 'DEMO-102': 'Synthetic member DEMO-102', 'DEMO-103': 'Synthetic member DEMO-103' })}${select('operation', 'Change', { add: 'Add relationship', remove: 'Remove relationship' })}${input('reason', 'Relationship and consent justification')}`, primary('Submit for approval'))) : ''}
     ${card('Standing eligibility', list(g.eligibility.filter(item => !environment || !item.environment || item.environment === environment).map(item => `${escape(names[item.person])} · ${escape(state.roles[item.role]?.name ?? item.role)} · ${escape(clientNames[item.client])} · ${duration(item.maxHours)} maximum`)))}</div></div>`;
@@ -212,32 +244,44 @@ function workQueues(state, actor, route, simulation, environment) {
     ${['claims', 'edi'].includes(actor) ? card('Reassign or complete work', form('work', `${select('resource', 'Work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.queue && item.tool === actor))))}${select('person', 'Assign to', { '': 'Unassign or complete', ...names }, '', false)}${environmentPicker(environment)}${input('reason', 'Reason')}`, primary('Save queue assignment'))) : ''}`;
 }
 
-function releases(state, actor, route) {
+function consumerScenario(state) {
+  return form('consumer', `${select('tool', 'Tool', visibleTools(state.governance))}${select('mode', 'Scenario', { paused: 'Pause refresh', drift: 'Report a drift mismatch', current: 'Reconcile and resume' })}`, primary('Apply simulation'));
+}
+
+function releases(state, actor, route, environment) {
   const g = state.governance;
   const rows = Object.entries(g.consumers).map(([id, item]) => `<div><strong>${escape(tools[id])}</strong><small>${escape(item.pattern)} · ${escape(item.change ?? 'Initial policy')} · checked ${date(item.applied)}${item.due ? ` · due ${date(item.due)}` : ''}</small></div>${badge(item.state)}`);
   const versions = Object.entries(g.versions).filter(([, roleVersions]) => roleVersions.length > 1).flatMap(([id, roleVersions]) => roleVersions.slice(0, -1).filter(item => !item.retired).map(item => [`${id}|${item.version}`, `${item.name} · v${item.version}`]));
   return `${heading('Publishing and downstream tools', 'Track signed role versions, staged releases, downstream refresh, and drift.')}
-    ${card('Consumer status', `${list(rows)}${editable(actor) ? form('consumer', `${select('tool', 'Tool', visibleTools(g))}${select('mode', 'Simulate state', { paused: 'Pause refresh', drift: 'Report a drift mismatch', current: 'Reconcile and resume' })}`, primary('Apply simulation')) : ''}`)}
-    ${g.demo ? card('Reconciliation and delivery', `<p>Next scheduled comparison ${date(g.demo.reconciliationAt)}. Advance demo time to run it.</p>${Object.entries(g.consumers).map(([tool, consumer]) => details(tools[tool],
+    ${card('Consumer status', `${list(rows)}${editable(actor) ? environment ? form('consumer', `${select('tool', 'Tool to reconcile', visibleTools(g))}${hidden('mode', 'current')}`, primary('Reconcile tool')) : consumerScenario(state) : ''}`)}
+    ${g.demo ? card('Reconciliation and delivery', `<p>Next scheduled comparison ${date(g.demo.reconciliationAt)}.</p>${Object.entries(g.consumers).map(([tool, consumer]) => details(tools[tool],
       detailsList([['Expected revision', consumer.expected], ['Observed revision', consumer.observed], ['Last comparison', date(consumer.lastReconciled)]])
       + list((consumer.deliveries ?? []).map(item => `${escape(item.type)} · ${escape(item.change)} · Revision ${item.revision} · ${date(item.at)}`)))).join('')}`) : ''}
-    ${card('Role versions', g.releases.length ? list(g.releases.map(item => `<a href="${route('requests', item.request)}">${escape(state.roles[item.role]?.name ?? item.role)} · v${item.version}</a><small>${date(item.at)}${item.elapsed === undefined ? '' : ` · ${item.restoreFrom ? 'Rollback' : 'Release'} took ${Math.round(item.elapsed / 60_000)} demo minutes after staging`}</small>`)) : '<p>Approved role proposals appear after staged publication.</p>')}
+    ${card('Role versions', g.releases.length ? list(g.releases.map(item => `<a href="${route('requests', item.request)}">${escape(state.roles[item.role]?.name ?? item.role)} · v${item.version}</a><small>${date(item.at)}${item.elapsed === undefined ? '' : ` · ${item.restoreFrom ? 'Rollback' : 'Release'} took ${Math.round(item.elapsed / 60_000)} minutes after staging`}</small>`)) : '<p>Approved role proposals appear after staged publication.</p>')}
     ${versions.length && editable(actor) ? card('Propose rollback', form('rollback', `${select('version', 'Restore this version as a new proposal', Object.fromEntries(versions))}${input('reason', 'Reason for rollback')}`, primary('Submit rollback for approval'))) : ''}`;
 }
 
-function privacy(state, actor, route) {
+function privacy(state, actor, route, environment) {
   const g = state.governance;
-  return `${heading('Sensitive-member controls', 'Review synthetic classifications, approved groups, and lookup monitoring.', link(route('check', 'lookup'), 'Try member lookup', true))}
+  const grants = grantsInEnvironment(state, environment);
+  return `${heading('Sensitive-member controls', 'Review member classifications, approved groups, and lookup alerts.', environment ? '' : link(route('check', 'lookup'), 'Try member lookup', true))}
     ${card('Classifications', list(Object.entries(work).filter(([, item]) => item.type === 'member').map(([id, item]) => `<strong>${escape(id)}</strong><small>${escape(clientNames[item.client])}</small>${badge(groupOptions(g)[g.privacy[id] ?? ''])}`)))}
-    ${card('Approved access groups', list(['vip-reviewer', 'risk-reviewer'].map(role => `${escape(state.roles[role]?.name ?? role)} · ${new Set(state.grants.filter(grant => grant.role === role && (!grant.until || grant.until > g.now) && (!grant.from || grant.from <= g.now)).map(grant => grant.person)).size} active holders`)))}
+    ${card('Approved access groups', list(['vip-reviewer', 'risk-reviewer'].map(role => `${escape(state.roles[role]?.name ?? role)} · ${new Set(grants.filter(grant => grant.role === role).map(grant => grant.person)).size} active holders`)))}
     ${editable(actor) ? card('Propose a classification change', form('privacy', `${select('resource', 'Synthetic member', Object.fromEntries(Object.keys(work).filter(id => work[id].type === 'member').map(id => [id, id])))}${select('classification', 'Classification', groupOptions(g), '', false)}${input('reason', 'Reason for reclassification')}`, primary('Submit for approval'))) : ''}
-    ${isApprover(actor) ? card('Privacy alerts', list(g.events.filter(item => item.type === 'Alert').map(item => `${date(item.at)} · ${escape(item.message)}`))) : ''}`;
+    ${isApprover(actor) ? card('Privacy alerts', list(eventsInEnvironment(state, environment).filter(item => item.type === 'Alert').map(item => `${date(item.at)} · ${escape(item.message)}`))) : ''}`;
+}
+
+function reachForm(g) {
+  return form('reach', select('person', 'Reporting subject', identityNames(g))
+    + (g.demo ? select('tool', 'Tool for the reach check', tools, 'reporting') : ''), primary('Run and log report reach'));
 }
 
 function audit(state, actor, route, result, environment) {
   if (!['privacy', 'security'].includes(actor)) return heading('Audit', 'Switch to the Privacy reviewer or Security official to inspect access evidence.');
   const g = state.governance;
-  const filtered = g.events.filter(event => (!result?.filters?.person || [event.subject, event.actor].includes(result.filters.person))
+  const events = eventsInEnvironment(state, environment);
+  const grants = grantsInEnvironment(state, environment);
+  const filtered = events.filter(event => (!result?.filters?.person || [event.subject, event.actor].includes(result.filters.person))
     && (!result?.filters?.tool || event.tool === result.filters.tool)
     && (!result?.filters?.event || event.type === result.filters.event));
   const eventList = (result?.filters ? filtered : filtered.slice(0, 40)).map(event => details(`${date(event.at)} · ${event.type} · ${event.message}`, detailsList([
@@ -247,42 +291,47 @@ function audit(state, actor, route, result, environment) {
     ['Before', event.before ? JSON.stringify(event.before) : '—'], ['After', event.after ? JSON.stringify(event.after) : '—'], ['Attestation', event.attestation ?? '—'],
   ]) + (event.request ? link(route('requests', event.request), 'View request') : '')));
   const usage = Object.entries(identityNames(g)).map(([id, name]) => {
-    const events = g.events.filter(e => e.subject === id && e.tool && e.outcome === 'Allow');
-    const grants = allGrants(state).filter(grant => grant.person === id);
-    const roles = grants.map(grant => grant.role);
-    const actions = effectivePermissions(state.roles, grants).map(key => permissions[key]?.name ?? key);
-    return `<strong>${escape(name)}</strong><small>${escape(rolesText(state, [...new Set(roles)]) || 'No active assignments')} · ${events.length} allowed actions${events.length ? ` across ${escape(toolsText([...new Set(events.map(item => item.tool))]))} · last seen ${date(events[0].at)}` : ' · no usage recorded'}</small>${actions.length ? `<small>${escape(actions.join(', '))}</small>` : ''}`;
+    const usage = events.filter(e => e.subject === id && e.tool && e.outcome === 'Allow');
+    const assignments = grants.filter(grant => grant.person === id);
+    const roles = assignments.map(grant => grant.role);
+    const actions = effectivePermissions(state.roles, assignments).map(key => permissions[key]?.name ?? key);
+    return `<strong>${escape(name)}</strong><small>${escape(rolesText(state, [...new Set(roles)]) || 'No active assignments')} · ${usage.length} allowed actions${usage.length ? ` across ${escape(toolsText([...new Set(usage.map(item => item.tool))]))} · last seen ${date(usage[0].at)}` : ' · no usage recorded'}</small>${actions.length ? `<small>${escape(actions.join(', '))}</small>` : ''}`;
   });
   return `${heading('Access audit', 'See who held access, who used it, and which role version supported a decision.')}
     ${card('Reconstruct access at a point in time', form('replay', `${select('resource', 'Resource', display(Object.fromEntries(Object.entries(work).filter(([, item]) => g.demo || !item.demo))), 'CLM-101')}${environmentPicker(environment)}${select('action', 'Action', { read: 'Read', edit: 'Edit', pay: 'Release payment' }, 'read')}${input('time', 'As of', isoLocal(g.now), 'type="datetime-local" required')}${g.demo ? input('from', 'Usage window starts (optional)', '', 'type="datetime-local"') : ''}`, primary('Run reconstruction')) + (result?.could ? `<div class="gov-columns"><div><h3>Could access</h3>${result.could.length ? list(result.could.map(item => `${escape(names[item.person])} · ${escape(item.outcome)} · ${escape(item.versions.join(', '))}`)) : '<p>No authorized identities at this time.</p>'}</div><div><h3>${result.from === undefined ? 'Did access in the prior 24 hours' : 'Did access in the selected window'}</h3>${result.did.length ? list(result.did.map(item => `${escape(names[item.subject])} · ${date(item.at)}`)) : '<p>No record views or edits for that period.</p>'}</div></div>` : ''))}
-    ${card('Audit a cross-client read', form('reach', select('person', 'Reporting subject', identityNames(g)) + (g.demo ? select('tool', 'Tool for the reach check', tools, 'reporting') : ''), primary('Run and log report reach')))}
+    ${environment ? '' : card('Audit a cross-client read', reachForm(g))}
     ${card('Usage by identity', list(usage))}
     ${card('Recent evidence', `${g.demo ? form('audit-filter', select('person', 'Identity filter', { '': 'All identities', ...names }, result?.filters?.person ?? '', false)
       + select('tool', 'Tool filter', { '': 'All tools', ...tools }, result?.filters?.tool ?? '', false)
-      + select('kind', 'Event filter', { '': 'All event types', ...Object.fromEntries([...new Set(g.events.map(event => event.type))].map(type => [type, type])) }, result?.filters?.event ?? '', false), primary('Filter evidence')) : ''}
-      ${result?.filters ? `<p>${eventList.length} matching events in this browser.</p>` : ''}${eventList.join('')}`)}`;
+      + select('kind', 'Event filter', { '': 'All event types', ...Object.fromEntries([...new Set(events.map(event => event.type))].map(type => [type, type])) }, result?.filters?.event ?? '', false), primary('Filter evidence')) : ''}
+      ${result?.filters ? `<p>${eventList.length} matching events.</p>` : ''}${eventList.join('')}`)}`;
+}
+
+function controlScenario() {
+  return form('control', `${select('control', 'Control', { available: 'Identity directory', signature: 'Role and policy signature verification', database: 'Database role isolation' })}${select('status', 'Test outcome', { valid: 'Healthy', failed: 'Fail closed' })}`, primary('Set demo control state'));
 }
 
 function controls(state, actor, route, simulation, environment) {
   const g = state.governance;
   const bootstrapEnvironments = environment ? [environment] : Object.keys(environments);
-  const mayBootstrap = bootstrapEnvironments.some(target => bootstrapNominees(g, target).includes(actor));
-  const openSimulator = simulation?.allowed ? link(route('check'), 'Open access simulator', true) : '';
-  return `${heading('Enforcement simulation', 'Exercise the same fail-closed cases a production service must enforce.', openSimulator)}
-    ${card('Control status', detailsList([['Identity directory', g.available ? 'Available' : 'Unavailable'], ['Signature verification', g.controls.signature ? 'Trusted demo key' : 'Verification failure'], ['Database roles', g.controls.database ? 'Scopes isolated' : 'Privilege verification failed']]))}
-    ${actor === 'security' ? card('Test a failure', form('control', `${select('control', 'Control', { available: 'Identity directory', signature: 'Role and policy signature verification', database: 'Database role isolation' })}${select('status', 'Test outcome', { valid: 'Healthy', failed: 'Fail closed' })}`, primary('Set demo control state'))) : ''}
+  const mayBootstrap = bootstrapEnvironments.some(target => !g.bootstrap[target] && bootstrapNominees(g, target).includes(actor)
+    && (!environment || grantsInEnvironment(state, target).some(grant => grant.role === 'fresh-admin' && grant.requester === actor)));
+  const openSimulator = !environment && simulation?.allowed ? link(route('check'), 'Open access simulator', true) : '';
+  return `${heading('Access enforcement', 'Review control health and manage security holds or initial administrator access.', openSimulator)}
+    ${card('Control status', detailsList([['Identity directory', g.available ? 'Available' : 'Unavailable'], ['Signature verification', g.controls.signature ? 'Verification healthy' : 'Verification failure'], ['Database roles', g.controls.database ? 'Scopes isolated' : 'Privilege verification failed']]))}
+    ${!environment && actor === 'security' ? card('Test a failure', controlScenario()) : ''}
     ${mayBootstrap ? card('Initialize a fresh environment', form('first-admin', `${environmentPicker(environment, 'staging')}${select('person', 'First access administrator', names, 'maya')}${input('reason', 'Reason')}`, primary('Record first administrator grant'))) : ''}
     ${g.demo && actor === 'security' && Object.values(g.identities).some(identity => identity.securityHold) ? card('Security holds', form('release-hold',
       select('person', 'Identity under review', Object.fromEntries(Object.keys(g.identities).filter(id => g.identities[id].securityHold).map(id => [id, names[id]])))
       + input('reason', 'Investigation finding'), primary('Lift hold'))) : ''}
-    ${card('Production verification', '<p>This prototype simulates policy outcomes. Production controls require authorization at the request and data layers, an independently held signing key, verified snapshots, audience-bound sessions, isolated database privileges, and tamper-evident audit delivery to monitoring.</p>')}`;
+    `;
 }
 
 export function governanceScreen(state, actor, route, id, auditResult, simulation, environment) {
   const [area = 'policies', toolId, period] = (id ?? 'policies').split('-');
   const sections = state.governance.demo ? { ...areas, oversight: 'Access oversight' } : areas;
   const selected = Object.hasOwn(sections, area) ? area : 'policies';
-  const screens = { oversight: () => oversight(state, actor, route, toolId, period, environment), policies: () => policies(state, actor, route, toolId), identities: () => identities(state, actor, environment), work: () => workQueues(state, actor, route, simulation, environment), releases: () => releases(state, actor, route), privacy: () => privacy(state, actor, route), audit: () => audit(state, actor, route, auditResult, environment), controls: () => controls(state, actor, route, simulation, environment) };
+  const screens = { oversight: () => oversight(state, actor, route, toolId, period, environment), policies: () => policies(state, actor, route, toolId), identities: () => identities(state, actor, environment), work: () => workQueues(state, actor, route, simulation, environment), releases: () => releases(state, actor, route, environment), privacy: () => privacy(state, actor, route, environment), audit: () => audit(state, actor, route, auditResult, environment), controls: () => controls(state, actor, route, simulation, environment) };
   return `<nav class="gov-subnav" aria-label="Governance sections">${Object.entries(sections).map(([key, label]) => `<a href="${route('governance', key)}"${key === selected ? ' aria-current="page"' : ''}>${escape(label)}</a>`).join('')}</nav>${screens[selected]()}`;
 }
 
@@ -344,7 +393,12 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
     return result.error ? { error: result.error } : { destination: ['requests', result.request.id], message: result.request.status === 'applied' ? 'Applied under the policy shown in the request.' : 'Request submitted.' };
   };
   const response = (error, message) => ({ error, message });
+  if (data.environment && ['decide', 'release', 'emergency-review'].includes(action)) {
+    const request = g.requests.find(item => item.id === id);
+    if (request && !requestInEnvironment(request, data.environment)) return { error: 'This request belongs to another environment.' };
+  }
   if (requestTypes.includes(action)) {
+    if (g.demo && !Object.hasOwn(availableRequestTypes(state, actor, data.environment), action)) return { error: 'This request type is unavailable for your role or environment.' };
     const result = requestPayload(state, action, data, actor);
     return result.error ? result : submit(result.input);
   }
@@ -393,7 +447,7 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
       return g.demo && ['security', 'privacy'].includes(actor) ? { auditResult: { filters: { person: data.person, tool: data.tool, event: data.kind } } } : { error: 'Use an authorized audit identity.' };
     case 'reach': return checkReportReach(state, data.person, actor, data.tool, data.environment);
     case 'first-admin': return response(completeBootstrap(state, actor, data.environment, data.person, data.reason), 'Bootstrap completed.');
-    case 'identity': return response(identityChange(state, actor, data.person, data.operation, data.training, data.team), 'Identity event recorded.');
+    case 'identity': return response(identityChange(state, actor, data.person, data.operation, data.training, data.team, data.environment), 'Identity event recorded.');
     case 'work': return response(changeAssignment(state, actor, data.resource, data.person, data.reason, data.environment), 'Work assignment updated.');
     case 'recertify': return response(recertify(state, actor, data.grant, data.decision === 'keep', data.reason), data.decision === 'keep' ? 'Recertification recorded.' : 'Revocation sent for review.');
     case 'consumer': {
@@ -402,14 +456,14 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
       item.state = data.mode;
       if (data.mode === 'current') { item.applied = g.now; item.alerted = false; item.mismatchRecorded = false; if (g.demo) synchronizeDemoConsumer(state, data.tool); delete item.due; }
       if (data.mode === 'drift' && g.demo) item.observed = item.expected - 1;
-      record(state, data.mode === 'drift' ? 'Drift alert' : 'Consumer status', actor, `${tools[data.tool]} · ${data.mode}`, { tool: data.tool });
+      record(state, data.mode === 'drift' ? 'Drift alert' : 'Consumer status', actor, `${tools[data.tool]} · ${data.mode}`, { tool: data.tool, environment: data.environment });
       return { message: 'Consumer status updated.' };
     }
     case 'release-hold': {
       if (actor !== 'security' || !g.demo || !g.identities[data.person]?.securityHold || !data.reason?.trim()) return { error: 'Use Security to review an active hold and enter a reason.' };
       g.identities[data.person].securityHold = false;
       g.sessions[data.person] = 'Refresh required';
-      record(state, 'Security hold lifted', actor, `Reviewed ${names[data.person]}`, { subject: data.person, reason: data.reason });
+      record(state, 'Security hold lifted', actor, `Reviewed ${names[data.person]}`, { subject: data.person, environment: data.environment, reason: data.reason });
       return { message: 'Hold lifted. A fresh sign-in is required.' };
     }
     case 'control': {
@@ -417,7 +471,7 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
       const healthy = data.status === 'valid';
       if (data.control === 'available') g.available = healthy;
       else if (Object.hasOwn(g.controls, data.control)) g.controls[data.control] = healthy;
-      record(state, 'Control test', actor, `${data.control} · ${data.status}`);
+      record(state, 'Control test', actor, `${data.control} · ${data.status}`, { environment: data.environment });
       return { message: 'Enforcement simulation updated.' };
     }
     case 'emergency-review': {
@@ -444,7 +498,7 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
         g.identities[input.person].securityHold = true;
         g.sessions[input.person] = 'Ended';
         delete g.sessionEnds?.[input.person];
-        record(state, 'Alert', 'system', 'Credential alert ended the demo session and applied a security hold.', { subject: input.person, tool: result.tool });
+        record(state, 'Alert', 'system', 'Credential alert ended the session and applied a security hold.', { subject: input.person, environment: input.environment, tool: result.tool });
       }
       return { result: { ...result, input, lookup: action === 'lookup' } };
     }
@@ -462,7 +516,7 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
         records[id] = after;
         if (work[input.id].type === 'claim') (g.claimActions ??= {})[`${id}:${input.person}`] = input.action;
         logDecision(state, input, result, { before, after });
-        record(state, 'Work state saved', input.person, 'Updated synthetic work and duty history.', { resource: input.id });
+        record(state, 'Work state saved', input.person, 'Updated work and duty history.', { resource: input.id, environment: input.environment });
       } else logDecision(state, input, result, { opened: true, duration: Number(data.minutes) });
       return { result: { ...result, input, lookup: lastResult.lookup }, message: result.outcome === 'Deny' ? 'Access was rechecked.' : 'Record activity logged.' };
     }
@@ -473,17 +527,17 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
       if (!Number.isFinite(at) || (from !== undefined && (!Number.isFinite(from) || from > at))) return { error: 'Choose a valid review time window.' };
       const result = replay(state, Math.min(at, g.now), { id: data.resource, environment: data.environment, action: data.action, from });
       if (!result) return { error: 'Choose a time after the first policy snapshot.' };
-      record(state, 'Audit replay', actor, 'Reconstructed access using the policy snapshot for the selected time.', { resource: data.resource, reach: result.could.map(item => item.client).filter((id, index, list) => list.indexOf(id) === index) }, false);
+      record(state, 'Audit replay', actor, 'Reconstructed access using the policy snapshot for the selected time.', { resource: data.resource, environment: data.environment, reach: result.could.map(item => item.client).filter((id, index, list) => list.indexOf(id) === index) }, false);
       return { auditResult: { ...result, from } };
     }
     default: return { error: 'Choose a valid prototype action.' };
   }
 }
 
-function emergencyUsage(state, route, period) {
+function emergencyUsage(state, route, period, environment) {
   const days = ['7', '30', '90'].includes(period) ? Number(period) : 30;
   const rate = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
-  const rows = breakGlassUsage(state, days);
+  const rows = breakGlassUsage(state, days, environment);
   const windows = [7, 30, 90].map(value => `<a href="${route('governance', `oversight-emergency-${value}`)}"${value === days ? ' aria-current="page"' : ''}>Last ${value} days</a>`).join('');
   const report = rows.length ? list(rows.map(row => {
     const title = state.roles[row.role] ? link(route('role', row.role), row.name) : escape(row.name);
@@ -496,8 +550,8 @@ function emergencyUsage(state, route, period) {
     <nav class="gov-subnav" aria-label="Break-glass reporting period">${windows}</nav>${report}`);
 }
 
-function lookupCoverage(state, route) {
-  const { events } = state.governance;
+function lookupCoverage(state, route, environment) {
+  const events = eventsInEnvironment(state, environment);
   const rows = Object.entries(phiLookupSystems).map(([id, name]) => {
     const lookups = events.filter(event => event.tool === id && event.type === 'Lookup');
     const limited = lookups.filter(event => event.outcome !== 'Deny').length;
@@ -510,38 +564,65 @@ function lookupCoverage(state, route) {
     ${link(route('governance', 'audit'), 'Open access audit')}`);
 }
 
+function identityFeedForm(g) {
+  return form('identity-inbox', select('person', 'Identity', identityNames(g))
+    + select('operation', 'Feed event', { join: 'Join or reactivate', move: 'Move teams', leave: 'Terminate' })
+    + select('team', 'New team for a move', Object.fromEntries(teams.map(team => [team, team])))
+    + input('groups', 'Mock IdP group claim', '', 'maxlength="140"'), primary('Queue identity event'));
+}
+
+export function testScenarios(state, actor, route, page, environment, verificationResult = 'success') {
+  const g = state.governance;
+  const auditor = ['security', 'privacy'].includes(actor);
+  const identityOperator = ['identity', 'security'].includes(actor);
+  const title = heading('Test scenarios', 'Use these controls to exercise the prototype in the current environment.');
+  if (page === 'lookup-coverage' && auditor) {
+    return `${title}${link(route('scenarios'), 'Back to test scenarios')}${lookupCoverage(state, route, environment)}`;
+  }
+  return `${title}
+    ${card('Identity verification', form('verification-outcome', select('outcome', 'Verification result', { success: 'Successful', failure: 'Unsuccessful', expired: 'Expired' }, verificationResult), primary('Save verification scenario')))}
+    ${actor === 'security' ? card('Test a failure', controlScenario()) : ''}
+    ${editable(actor) ? card('Downstream tool refresh', consumerScenario(state)) : ''}
+    ${identityOperator ? card('Record an identity event', identityEventForm(g)) + card('Mock HR and Okta feed', `${identityFeedForm(g)}<p>Advance demo time to process queued events.</p>`) : ''}
+    ${auditor ? card('Access decision testing', `${actor === 'security' ? `<p>${link(route('check'), 'Open access simulator')}</p>` : ''}<p>${link(route('scenarios', 'lookup-coverage'), 'Lookup coverage')}</p>`)
+      + card('Audit a cross-client read', reachForm(g)) : ''}`;
+}
+
 function oversight(state, actor, route, page, period, environment) {
   const g = state.governance;
-  const tabs = { review: 'Review queue', policy: 'Policy controls', exception: 'Exceptions', identity: 'Identity feed', service: 'Service access', reports: 'Access reports', emergency: 'Break-glass usage', coverage: 'Lookup coverage' };
+  const tabs = { review: 'Review queue', policy: 'Policy controls', exception: 'Exceptions', identity: 'Identity feed', service: 'Service access', reports: 'Access reports', emergency: 'Break-glass usage' };
   const selected = Object.hasOwn(tabs, page) ? page : 'review';
   const people = identityNames(g);
   const roleNames = display(state.roles);
   const reviewerNames = Object.fromEntries(reviewerIds.map(id => [id, actorName(id)]));
   const manage = editable(actor);
   const auditRole = ['security', 'privacy'].includes(actor);
+  const requests = g.requests.filter(request => requestInEnvironment(request, environment));
   const controlForm = (kind, fields) => form('demo-control', fields + input('reason', 'Reason for change'), primary('Submit for approval'), kind);
   const readOnly = '<p class="empty">Switch to an access administrator or the Security official to propose changes.</p>';
   const requestLink = (id, label) => id ? link(route('requests', id), label) : escape(label);
   const rules = (kind, content) => {
-    const entries = rulesOf(g, kind).map(rule => `${content(rule)} <small>${requestLink(rule.request, 'View approval')}</small>`);
+    const entries = rulesOf(g, kind).filter(rule => {
+      const target = rule.environment ?? (kind === 'lookup-exception' ? 'production' : undefined);
+      return !environment || !target || target === environment;
+    }).map(rule => `${content(rule)} <small>${requestLink(rule.request, 'View approval')}</small>`);
     return entries.length ? list(entries) : '<p>No approved changes yet.</p>';
   };
   const screens = {
     review: () => {
       if (!auditRole) return '<p class="empty">Switch to Privacy or Security to see review items.</p>';
-      const items = g.requests.filter(request => request.kind === 'breakglass' && request.status === 'applied');
+      const items = requests.filter(request => request.kind === 'breakglass' && request.status === 'applied');
       return card('Emergency access reviews', items.length ? list(items.map(request => {
         const grant = request.grants[0];
         const status = request.reviewed ? 'Completed' : request.overdue ? 'Overdue' : 'Pending review';
         return `<div>${requestLink(request.id, request.label)}<small>${escape(names[grant.person])} · ${escape(clientNames[grant.client])} · Review due ${date(request.reviewDue ?? request.applied + day)}</small>
           ${request.reviewed ? `<small>Reviewed by ${escape(actorName(request.reviewed.actor))} · ${escape(request.reviewed.note)}</small>` : ''}</div>${badge(status, request.overdue && !request.reviewed ? 'denied' : '')}`;
-      })) : '<p>No emergency requests have been applied.</p>') + card('Recent activation history', list(g.requests.filter(request => request.kind === 'activate').slice(0, 20).map(request => {
+      })) : '<p>No emergency requests have been applied.</p>') + card('Recent activation history', list(requests.filter(request => request.kind === 'activate').slice(0, 20).map(request => {
         const grant = request.grants[0];
         return `${requestLink(request.id, request.label)} · ${duration(grant.duration)} · ${escape(statuses[request.status])} · ${date(request.submitted)}`;
       })));
     },
-    emergency: () => auditRole ? emergencyUsage(state, route, period) : '<p class="empty">Switch to Privacy or Security to see break-glass usage.</p>',
-    coverage: () => auditRole ? lookupCoverage(state, route) : '<p class="empty">Switch to Privacy or Security to see lookup coverage.</p>',
+    emergency: () => auditRole ? emergencyUsage(state, route, period, environment) : '<p class="empty">Switch to Privacy or Security to see break-glass usage.</p>',
     policy: () => card('Delegate granting authority', manage ? controlForm('authority', select('actor', 'Granting lead', { edi: actorName('edi'), claims: actorName('claims') })
       + select('role', 'Role', roleNames) + select('client', 'Client', clientNames) + select('setting', 'Authority', { enabled: 'May grant', disabled: 'May not grant' })) : readOnly)
       + card('Approved delegation rules', rules('authority', rule => `${escape(actorName(rule.actor))} · ${escape(roleNames[rule.role] ?? rule.role)} · ${escape(clientNames[rule.client])} · ${rule.enabled ? 'May grant' : 'May not grant'}`))
@@ -568,44 +649,43 @@ function oversight(state, actor, route, page, period, environment) {
         + select('parent', 'Parent classification for a subgroup', { ...groupOptions(g), '': 'None' }, '', false)
         + select('client', 'Client for a subgroup', clientNames)) + rules('group', rule => `${escape(rule.label)} · ${escape(roleNames[rule.role] ?? rule.role)}${rule.parent ? ` · ${escape(clientNames[rule.client])} subgroup` : ''}`) : readOnly),
     identity: () => {
-      if (!['identity', 'security', 'admin'].includes(actor)) return '<p class="empty">Switch to an identity administrator to see the mock feed.</p>';
-      return card('Mock HR and Okta feed', `${['identity', 'security'].includes(actor) ? form('identity-inbox',
-        select('person', 'Identity', people) + select('operation', 'Feed event', { join: 'Join or reactivate', move: 'Move teams', leave: 'Terminate' })
-        + select('team', 'New team for a move', Object.fromEntries(teams.map(team => [team, team]))) + input('groups', 'Mock IdP group claim', '', 'maxlength="140"'),
-        primary('Queue identity event')) : ''}<p>Advance the demo clock to process queued events. Group claims are recorded for comparison.</p>`
-        + list(g.demo.identityInbox.map(event => `${escape(names[event.person])} · ${escape(event.operation)} · ${escape(event.result ?? 'Queued')} · ${escape(event.groups ?? '')}`)))
+      if (!['identity', 'security', 'admin'].includes(actor)) return '<p class="empty">Switch to an identity administrator to see the identity feed.</p>';
+      const events = g.demo.identityInbox.filter(event => !environment || (event.environment ?? 'production') === environment);
+      return card('HR and Okta events', events.length ? list(events.map(event => `${escape(names[event.person])} · ${escape(event.operation)} · ${escape(event.result ?? 'Queued')}`)) : '<p>No identity events recorded.</p>')
         + card('Bootstrap eligibility', manage ? controlForm('nominee', environmentPicker(environment, 'staging')
           + select('nominee', 'Eligible operators', { security: actorName('security'), identity: actorName('identity'), both: 'Security and Identity' })) : readOnly)
-        + card('Bootstrap environments', list(Object.entries(g.bootstrap).map(([environment, closed]) =>
-          `${escape(environments[environment])} · ${closed ? 'Closed' : 'Fresh'} · ${listNames(bootstrapNominees(g, environment))}`)));
+        + card('Bootstrap status', list(Object.entries(g.bootstrap).filter(([target]) => !environment || target === environment).map(([target, closed]) =>
+          `${escape(environments[target])} · ${closed ? 'Closed' : 'Fresh'} · ${listNames(bootstrapNominees(g, target))}`)));
     },
     service: () => card('Service ownership', manage ? controlForm('ownership', select('person', 'Service identity', { intake: names.intake, agent: names.agent })
       + select('owner', 'Accountable owner', { admin: actorName('admin'), edi: actorName('edi'), claims: actorName('claims'), security: actorName('security') })) : readOnly)
       + card('Credential status', list(Object.entries(g.identities).filter(([, identity]) => identity.audience === 'service').map(([id, identity]) =>
         `${escape(names[id])} · Owner ${escape(identity.owner)} · Rotate by ${date(identity.rotates)}`)))
-      + card('Issued capabilities', list((g.capabilities ?? []).map(grant => `${escape(names[grant.person])} · ${escape(work[grant.id]?.label)} · ${escape(environments[grant.environment])}
+      + card('Issued capabilities', list((g.capabilities ?? []).filter(grant => !environment || grant.environment === environment).map(grant => `${escape(names[grant.person])} · ${escape(work[grant.id]?.label)} · ${escape(environments[grant.environment])}
         · ${grant.until > g.now ? 'Ends' : 'Expired'} ${date(grant.until)} ${requestLink(grant.request, 'View approval')}
         ${manage && grant.idKey && grant.until > g.now ? form('narrow-capability', number('minutes', 'Shorter remaining duration (minutes)', 1, 1, 30) + input('reason', 'Reason for narrowing'), primary('Shorten capability'), grant.idKey) : ''}`))),
     reports: () => {
       if (!auditRole) return '<p class="empty">Switch to Privacy or Security to see access reports.</p>';
-      const active = allGrants(state);
+      const active = grantsInEnvironment(state, environment);
+      const observed = eventsInEnvironment(state, environment);
       const groups = [{ label: 'VIP', role: 'vip-reviewer' }, { label: 'High-risk', role: 'risk-reviewer' }, ...rulesOf(g, 'group')];
-      const use = (person, tool, client) => g.events.filter(event => event.subject === person && event.tool === tool && (!client || event.client === client)
+      const use = (person, tool, client) => observed.filter(event => event.subject === person && event.tool === tool && (!client || event.client === client)
         && ['Record opened', 'Record edited', 'Payment released', 'Lookup'].includes(event.type) && ['Allow', 'Mask'].includes(event.outcome));
       return card('Access and usage by tool', Object.entries(tools).map(([tool, label]) => details(label, list(active.filter(grant => roleTool(state.roles[grant.role]) === tool).map(grant => {
         const usage = use(grant.person, tool, grant.scope === 'bounded' || grant.scope === 'platform' ? '' : grant.client);
-        return `<strong>${escape(names[grant.person])}</strong><small>${escape(roleNames[grant.role])} · ${escape(clientNames[grant.client])} · ${usage.length ? `${usage.length} uses · Last use ${date(usage[0].at)}` : 'No usage recorded in this demo'} · Review due ${date(grant.reviewAt)}</small>`;
+        const usageSummary = usage.length ? `${usage.length} ${usage.length === 1 ? 'use' : 'uses'} · Last use ${date(usage[0].at)}` : 'No usage recorded';
+        return `<strong>${escape(names[grant.person])}</strong><small>${escape(roleNames[grant.role])} · ${escape(clientNames[grant.client])} · ${usageSummary} · Review due ${date(grant.reviewAt)}</small>`;
       })))).join(''))
       + card('Sensitive group membership and usage', groups.map(group => {
         const holders = active.filter(grant => grant.role === group.role && (!group.client || grant.client === group.client || grant.clients?.includes(group.client)));
         return details(`${group.label} · ${new Set(holders.map(grant => grant.person)).size} active holders`, list(holders.map(grant => {
-          const events = g.events.filter(event => event.subject === grant.person && event.classification === (group.parent || group.key || (group.role === 'vip-reviewer' ? 'vip' : 'risk')) && event.privacyRoles?.includes(group.role) && event.outcome === 'Allow');
+          const events = observed.filter(event => event.subject === grant.person && event.classification === (group.parent || group.key || (group.role === 'vip-reviewer' ? 'vip' : 'risk')) && event.privacyRoles?.includes(group.role) && event.outcome === 'Allow');
           return `${escape(names[grant.person])} · ${escape(clientNames[grant.client])} · ${events.length ? `Last use ${date(events[0].at)}` : 'No group usage recorded'} · Review due ${date(grant.reviewAt)}`;
         })));
       }).join(''));
     },
   };
-  return `${heading('Access oversight', 'Review emergency access, managed exceptions, and evidence from the prototype.')}
+  return `${heading('Access oversight', 'Review emergency access, managed exceptions, and access reports.')}
     <nav class="gov-subnav" aria-label="Access oversight sections">${Object.entries(tabs).map(([id, title]) => `<a href="${route('governance', `oversight-${id}`)}"${selected === id ? ' aria-current="page"' : ''}>${title}</a>`).join('')}</nav>
     ${screens[selected]()}`;
 }

@@ -1,5 +1,5 @@
 import { clients } from '../roles-and-permissions/model.js';
-import { actors, hours, peoplePlus } from '../roles-and-permissions/governance.js';
+import { actors, eventsInEnvironment, hours, peoplePlus } from '../roles-and-permissions/governance.js';
 import { escape } from '../roles-and-permissions/governance-ui.js';
 
 const examples = [
@@ -86,11 +86,11 @@ function activityRow(event, route) {
   </li>`;
 }
 
-export function renderAccessActivity({ actor, data, route, title }) {
-  const { events, requests, timeline, now } = data.governance;
+export function renderAccessActivity({ actor, environment, data, route, title }) {
+  const { requests, timeline, now } = data.governance;
   const subject = actors[actor].person;
   const requestsById = new Map(requests.map(request => [request.id, request]));
-  const visible = events.filter(event => {
+  const visible = eventsInEnvironment(data, environment).filter(event => {
     const request = requestsById.get(event.request);
     return !subject || (request ? request.requester === actor : event.subject === subject);
   });
@@ -100,11 +100,11 @@ export function renderAccessActivity({ actor, data, route, title }) {
     return { ...event, ...changesFrom(event, request), label, reason: event.reason ?? request?.reason, request: request?.id };
   });
   const baseline = timeline[0]?.at ?? now;
-  const samples = examples.filter(event => !subject || event.person === subject).map(event => ({
+  const samples = (environment === 'production' ? examples : []).filter(event => !subject || event.person === subject).map(event => ({
     ...event, at: baseline - event.hoursAgo * hours, sample: true,
   }));
   const rows = [...logged, ...samples].sort((first, second) => second.at - first.at);
-  const otherEvents = [...visible.filter(event => event.type !== 'Initialized' && !Object.hasOwn(activityLabels, event.type)), ...(subject ? [] : data.history)];
+  const otherEvents = [...visible.filter(event => event.type !== 'Initialized' && !Object.hasOwn(activityLabels, event.type)), ...(subject || environment !== 'production' ? [] : data.history)];
   return `${title('Access activity', 'See what changed, who made or approved the change, and why.')}
     <section class="panel access-activity" aria-label="Access history">
       ${rows.length ? `<ul class="list">${rows.map(event => activityRow(event, route)).join('')}</ul>` : '<p class="empty">Access changes will appear here.</p>'}

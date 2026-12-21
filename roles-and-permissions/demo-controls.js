@@ -86,8 +86,10 @@ export function grantAuthority(state, actor, role, client) {
   return rules.find(rule => rule.actor === actor && rule.role === role && rule.client === client)?.enabled;
 }
 
-export function activeException(g, kind, person, key) {
-  return rulesOf(g, kind).find(rule => rule.person === person && (kind === 'data-exception' ? rule.resource + '/' + rule.environment : rule.tool) === key && rule.until > g.now);
+export function activeException(g, kind, person, key, environment = 'production') {
+  return rulesOf(g, kind).find(rule => rule.person === person && (kind === 'data-exception'
+    ? rule.resource + '/' + rule.environment === key
+    : rule.tool === key && (rule.environment ?? 'production') === environment) && rule.until > g.now);
 }
 
 export function demoEntitlements(state, tool) {
