@@ -1,4 +1,4 @@
-import { enableDemoControls } from './demo-controls.js';
+import { enableDemoControls, enablePhiLookup } from './demo-controls.js';
 import { clients, permissions, starterState, allGrants, effectivePermissions, resolvedPermissions, unique, difference, roleImpact, permissionError } from './model.js';
 import { actors, peoplePlus as people, ensureGovernance, environments, grantCoversClient, roleTool, scopeTypes, tools, work, validateDefinition, submitRequest } from './governance.js';
 import { requestsScreen, accessScreen, governanceScreen, roleMetadata, roleMetadataSummary, handleGovernance, lookupHash } from './governance-ui.js';
@@ -32,7 +32,8 @@ export function startAccessWorkspace(options) {
     if (initialize) ensureGovernance(data);
     const upgrade = options.advancedGovernance && !data.governance.demo;
     if (upgrade) enableDemoControls(data);
-    if (initialize || upgrade) persist();
+    const lookupUpgrade = options.advancedGovernance && enablePhiLookup(data);
+    if (initialize || upgrade || lookupUpgrade) persist();
     return data;
   }
 

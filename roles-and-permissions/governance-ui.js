@@ -1,9 +1,9 @@
-import { controlNames, reviewerIds, rulesOf, teams } from './demo-controls.js';
+import { controlNames, phiLookupSystems, reviewerIds, rulesOf, teams } from './demo-controls.js';
 import { clients, allGrants, effectivePermissions, permissions } from './model.js';
 import {
   actors, peoplePlus, tools, environments, networks, defaultNetwork, scopeTypes, work, templates, roleTool, hours, day, record,
   submitRequest, decideRequest, releaseRole, advanceClock, identityChange, recertify, changeAssignment, completeBootstrap, checkReportReach,
-  checkAccess, accessText, logDecision, lookup, replay, proposeDemoControl, queueDemoIdentity, narrowCapability, synchronizeDemoConsumer, bootstrapNominees,
+  checkAccess, accessText, logDecision, lookup, replay, breakGlassUsage, proposeDemoControl, queueDemoIdentity, narrowCapability, synchronizeDemoConsumer, bootstrapNominees,
 } from './governance.js';
 
 const areas = { policies: 'Policies', identities: 'Identities', work: 'Work queues', releases: 'Publishing & tools', privacy: 'Privacy', audit: 'Audit', controls: 'Enforcement' };
@@ -17,6 +17,8 @@ const display = catalog => Object.fromEntries(Object.entries(catalog).map(([id, 
 const names = display(peoplePlus);
 const clientNames = display(clients);
 const toolsText = ids => ids.map(id => tools[id]).join(', ');
+const standardTools = Object.fromEntries(Object.entries(tools).filter(([id]) => id !== 'zendesk'));
+const visibleTools = g => g.demo?.phiLookup ? tools : standardTools;
 const rolesText = (state, ids) => ids.map(id => state.roles[id]?.name ?? id).join(', ');
 const identityNames = g => Object.fromEntries(Object.keys(g.identities).map(id => [id, names[id]]));
 const privacyOptions = { '': 'Standard', vip: 'VIP', risk: 'High-risk' };
@@ -51,7 +53,7 @@ export function actorBar(actor, g) {
 }
 
 export function roleMetadata(config, roles, current, advanced) {
-  return details('Scope, data, and emergency access', `<div class="gov-fields">${select('roleTool', 'Tool', tools, config.tool ?? 'plans')}
+  return details('Scope, data, and emergency access', `<div class="gov-fields">${select('roleTool', 'Tool', advanced ? tools : standardTools, config.tool ?? 'plans')}
     ${select('roleData', 'Default data access', { none: 'Configuration or de-identified', masked: 'Masked member data', identified: 'Identified member data' }, config.data ?? 'none')}
     ${advanced ? select('roleClass', 'Data classification', { none: 'Configuration or de-identified', pii: 'Personal information', phi: 'Protected health information' }, config.dataClass ?? (config.data && config.data !== 'none' ? 'phi' : 'none')) : ''}
     ${select('roleParent', 'Specializes', { '': 'No parent', ...display(Object.fromEntries(Object.entries(roles).filter(([id]) => id !== current))) }, config.parent ?? '', false)}
@@ -138,9 +140,10 @@ function decisionPanel(result) {
     ${result.outcome === 'Deny' ? '' : detailsList([...(result.lookup ? [['Record shown', result.outcome === 'Mask' ? 'Anonymized synthetic record' : result.input.id]] : []), ['Fields returned', result.fields.join(', ')], ['Role versions', result.versions.join(', ') || 'Scoped capability'], ['Client derived from work', clientNames[result.client]]])}</section>`;
 }
 
-function toolAccessFields(lookupMode, simulation) {
+function toolAccessFields(lookupMode, simulation, lookupTool) {
   const subjects = Object.fromEntries(Object.entries(names).filter(([id]) => simulation?.advanced || !['provider', 'newOperator', 'bootstrapIdentityNominee'].includes(id)));
-  return `${select('person', 'Subject', subjects, 'nora')}
+  return `${lookupMode && simulation?.advanced ? select('lookupTool', 'Lookup system', phiLookupSystems, lookupTool) : ''}
+    ${select('person', 'Subject', subjects, lookupMode ? 'sam' : 'nora')}
     ${select('token', 'Token audience', { workforce: 'Workforce', partner: 'Client or broker', member: 'Member', service: 'Service or agent', ...(simulation?.advanced ? { provider: 'Treating provider' } : {}) }, 'workforce')}
     ${lookupMode ? input('lookup', 'Exact synthetic member ID', '', 'required maxlength="24" autocomplete="off"') : select('resource', 'Work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.type !== 'member' && (!item.demo || simulation?.advanced)))), 'CLM-101')}
     ${lookupMode ? '' : select('action', 'Action', { read: 'Read', edit: 'Edit', pay: 'Release payment' }, 'read')}
@@ -153,22 +156,25 @@ function toolAccessFields(lookupMode, simulation) {
 export function accessScreen(route, result, id, simulation) {
   const back = simulation ? `<a class="back-link" href="${route('governance', 'controls')}">← Enforcement</a>` : '';
   if (simulation && !simulation.allowed) return `${back}${heading('Access simulation', 'Switch to the Security official in the account menu to run simulated access checks.')}`;
-  const isLookup = id === 'lookup';
+  const requestedTool = id?.startsWith('lookup-') ? id.slice(7) : '';
+  const isLookup = id === 'lookup' || (simulation?.advanced && Object.hasOwn(phiLookupSystems, requestedTool));
+  const lookupTool = result?.input?.lookupTool ?? (requestedTool || 'falcor');
   const title = simulation ? 'Access simulation' : 'Check access';
   const description = simulation ? 'Test how policy responds to sample records and sign-in conditions.' : 'Run an access decision using a synthetic work item or an exact member lookup.';
   return `${back}${heading(title, description)}
     <nav class="gov-subnav" aria-label="Access check"><a href="${route('check')}"${!isLookup ? ' aria-current="page"' : ''}>Work item</a><a href="${route('check', 'lookup')}"${isLookup ? ' aria-current="page"' : ''}>Member lookup</a></nav>
-    ${card(isLookup ? 'Falcor member lookup' : 'Work item decision', `${isLookup ? '<p>Try Sam Rivera with DEMO-101, DEMO-102, or DEMO-103.</p>' : '<p>The work item supplies its client. Try Nora and CLM-101 for an assigned claim.</p>'}
-      ${form(isLookup ? 'lookup' : 'check', toolAccessFields(isLookup, simulation), primary(isLookup ? 'Submit member lookup' : 'Evaluate access'))}`)}
+    ${card(isLookup ? `${phiLookupSystems[lookupTool]} member lookup` : 'Work item decision', `${isLookup ? '<p>Try Sam Rivera with DEMO-101, DEMO-102, or DEMO-103.</p>' : '<p>The work item supplies its client. Try Nora and CLM-101 for an assigned claim.</p>'}
+      ${form(isLookup ? 'lookup' : 'check', toolAccessFields(isLookup, simulation, lookupTool), primary(isLookup ? 'Submit member lookup' : 'Evaluate access'))}`)}
     ${decisionPanel(result)}
     ${result && result.outcome !== 'Deny' && result.input?.surface !== 'Navigation' ? card('Record activity', form('open', `${number('minutes', 'Simulated viewing time (minutes)', 2, 1, 30)}${result.input.action === 'edit' && !isLookup ? input('change', 'Synthetic replacement status', 'Reviewed') : ''}`, primary(result.input.action === 'pay' ? 'Release synthetic payment' : result.input.action === 'edit' && !isLookup ? 'Save synthetic edit' : 'Open record and log view'))) : ''}`;
 }
 
 function policies(state, actor, route, toolId) {
-  const selected = Object.hasOwn(tools, toolId) ? toolId : 'edi';
+  const available = visibleTools(state.governance);
+  const selected = Object.hasOwn(available, toolId) ? toolId : 'edi';
   const policy = state.governance.policies[selected];
   return `${heading('Tool policies', 'Review how each tool grants access, tracks training, and handles expiry.')}
-    <nav class="gov-subnav" aria-label="Tools">${Object.entries(tools).map(([id, label]) => `<a href="${route('governance', `policies-${id}`)}"${selected === id ? ' aria-current="page"' : ''}>${escape(label)}</a>`).join('')}</nav>
+    <nav class="gov-subnav" aria-label="Tools">${Object.entries(available).map(([id, label]) => `<a href="${route('governance', `policies-${id}`)}"${selected === id ? ' aria-current="page"' : ''}>${escape(label)}</a>`).join('')}</nav>
     ${card(tools[selected], editable(actor) ? form('policy', `${select('mode', 'Access tier', { manual: 'Manual approvals', training: 'By training', closed: 'No access', ...(state.governance.demo ? { automatic: 'Automatic for low-sensitivity read access' } : {}) }, policy.mode)}
       ${select('reviewers', 'Approval roles', { 'edi,privacy': 'EDI lead and Privacy reviewer', 'claims,privacy': 'Claims lead and Privacy reviewer', 'edi,claims,privacy': 'EDI lead, Claims lead and Privacy reviewer', ...(state.governance.demo ? { custom: 'Custom reviewer pool' } : {}) }, policy.reviewerCount ? 'custom' : policy.reviewers.join(','))}
       ${state.governance.demo ? `<fieldset class="gov-options"><legend>Custom reviewer pool</legend>${reviewerIds.map(id => checkbox(`reviewer-${id}`, actors[id].duty, policy.reviewers.includes(id))).join('')}</fieldset>
@@ -207,7 +213,7 @@ function releases(state, actor, route) {
   const rows = Object.entries(g.consumers).map(([id, item]) => `<div><strong>${escape(tools[id])}</strong><small>${escape(item.pattern)} · ${escape(item.change ?? 'Initial policy')} · checked ${date(item.applied)}${item.due ? ` · due ${date(item.due)}` : ''}</small></div>${badge(item.state)}`);
   const versions = Object.entries(g.versions).filter(([, roleVersions]) => roleVersions.length > 1).flatMap(([id, roleVersions]) => roleVersions.slice(0, -1).filter(item => !item.retired).map(item => [`${id}|${item.version}`, `${item.name} · v${item.version}`]));
   return `${heading('Publishing and downstream tools', 'Track signed role versions, staged releases, downstream refresh, and drift.')}
-    ${card('Consumer status', `${list(rows)}${editable(actor) ? form('consumer', `${select('tool', 'Tool', tools)}${select('mode', 'Simulate state', { paused: 'Pause refresh', drift: 'Report a drift mismatch', current: 'Reconcile and resume' })}`, primary('Apply simulation')) : ''}`)}
+    ${card('Consumer status', `${list(rows)}${editable(actor) ? form('consumer', `${select('tool', 'Tool', visibleTools(g))}${select('mode', 'Simulate state', { paused: 'Pause refresh', drift: 'Report a drift mismatch', current: 'Reconcile and resume' })}`, primary('Apply simulation')) : ''}`)}
     ${g.demo ? card('Reconciliation and delivery', `<p>Next scheduled comparison ${date(g.demo.reconciliationAt)}. Advance demo time to run it.</p>${Object.entries(g.consumers).map(([tool, consumer]) => details(tools[tool],
       detailsList([['Expected revision', consumer.expected], ['Observed revision', consumer.observed], ['Last comparison', date(consumer.lastReconciled)]])
       + list((consumer.deliveries ?? []).map(item => `${escape(item.type)} · ${escape(item.change)} · Revision ${item.revision} · ${date(item.at)}`)))).join('')}`) : ''}
@@ -233,7 +239,7 @@ function audit(state, actor, route, result) {
   const eventList = (result?.filters ? filtered : filtered.slice(0, 40)).map(event => details(`${date(event.at)} · ${event.type} · ${event.message}`, detailsList([
     ['Actor', actorName(event.actor)], ['Subject', event.subject ? names[event.subject] ?? event.subject : '—'], ['Reason', event.reason ?? '—'], ['Resource', event.resource ?? '—'],
     ['Role versions', event.versions?.join(', ') ?? '—'], ['Client reach', (event.reach ?? (clientNames[event.client] ? [event.client] : [])).map(id => clientNames[id]).join(', ')],
-    ['Lookup identifier hash', event.hash ?? '—'], ['Results', event.resultCount ?? '—'], ['Fields', event.fields?.join(', ') ?? '—'], ['View duration (minutes)', event.duration ?? '—'],
+    ['Tool', tools[event.tool] ?? '—'], ['Lookup identifier hash', event.hash ?? '—'], ['Results', event.resultCount ?? '—'], ['Fields', event.fields?.join(', ') ?? '—'], ['View duration (minutes)', event.duration ?? '—'],
     ['Before', event.before ? JSON.stringify(event.before) : '—'], ['After', event.after ? JSON.stringify(event.after) : '—'], ['Attestation', event.attestation ?? '—'],
   ]) + (event.request ? link(route('requests', event.request), 'View request') : '')));
   const usage = Object.entries(identityNames(g)).map(([id, name]) => {
@@ -268,10 +274,10 @@ function controls(state, actor, route, simulation) {
 }
 
 export function governanceScreen(state, actor, route, id, auditResult, simulation) {
-  const [area = 'policies', toolId] = (id ?? 'policies').split('-');
+  const [area = 'policies', toolId, period] = (id ?? 'policies').split('-');
   const sections = state.governance.demo ? { ...areas, oversight: 'Access oversight' } : areas;
   const selected = Object.hasOwn(sections, area) ? area : 'policies';
-  const screens = { oversight: () => oversight(state, actor, route, toolId), policies: () => policies(state, actor, route, toolId), identities: () => identities(state, actor), work: () => workQueues(state, actor, route, simulation), releases: () => releases(state, actor, route), privacy: () => privacy(state, actor, route), audit: () => audit(state, actor, route, auditResult), controls: () => controls(state, actor, route, simulation) };
+  const screens = { oversight: () => oversight(state, actor, route, toolId, period), policies: () => policies(state, actor, route, toolId), identities: () => identities(state, actor), work: () => workQueues(state, actor, route, simulation), releases: () => releases(state, actor, route), privacy: () => privacy(state, actor, route), audit: () => audit(state, actor, route, auditResult), controls: () => controls(state, actor, route, simulation) };
   return `<nav class="gov-subnav" aria-label="Governance sections">${Object.entries(sections).map(([key, label]) => `<a href="${route('governance', key)}"${key === selected ? ' aria-current="page"' : ''}>${escape(label)}</a>`).join('')}</nav>${screens[selected]()}`;
 }
 
@@ -417,7 +423,10 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
     }
     case 'lookup':
     case 'check': {
+      const lookupTool = action === 'lookup' && g.demo?.phiLookup ? data.lookupTool ?? 'falcor' : undefined;
+      if (lookupTool !== undefined && !Object.hasOwn(phiLookupSystems, lookupTool)) return { error: 'Choose a supported lookup system.' };
       const input = { person: data.person, id: action === 'lookup' ? data.lookup.trim().toUpperCase() : data.resource, action: data.action ?? 'read', environment: data.environment, token: data.token, mfa: data.mfa === 'on', purpose: data.purpose, suspicious: data.suspicious === 'on' || data.compromised === 'on', compromised: data.compromised === 'on', surface: data.surface ?? 'API' };
+      if (lookupTool) input.lookupTool = lookupTool;
       if (data.login === 'on' && input.mfa && !g.identities[input.person]?.securityHold && g.identities[input.person]?.status === 'active' && input.token === g.identities[input.person].audience) {
         g.sessions[input.person] = 'Active';
         (g.sessionEnds ??= {})[input.person] = g.now + 8 * hours;
@@ -429,7 +438,7 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
         g.identities[input.person].securityHold = true;
         g.sessions[input.person] = 'Ended';
         delete g.sessionEnds?.[input.person];
-        record(state, 'Alert', 'system', 'Credential alert ended the demo session and applied a security hold.', { subject: input.person });
+        record(state, 'Alert', 'system', 'Credential alert ended the demo session and applied a security hold.', { subject: input.person, tool: result.tool });
       }
       return { result: { ...result, input, lookup: action === 'lookup' } };
     }
@@ -465,9 +474,39 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
   }
 }
 
-function oversight(state, actor, route, page) {
+function emergencyUsage(state, route, period) {
+  const days = ['7', '30', '90'].includes(period) ? Number(period) : 30;
+  const rate = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
+  const rows = breakGlassUsage(state, days);
+  const windows = [7, 30, 90].map(value => `<a href="${route('governance', `oversight-emergency-${value}`)}"${value === days ? ' aria-current="page"' : ''}>Last ${value} days</a>`).join('');
+  const report = rows.length ? list(rows.map(row => {
+    const title = state.roles[row.role] ? link(route('role', row.role), row.name) : escape(row.name);
+    const awaiting = row.count - row.completed - row.overdue;
+    return `<div><strong>${title}</strong><small>${row.count} ${row.count === 1 ? 'invocation' : 'invocations'} · ${rate.format(row.count * 7 / days)} per week</small>
+      <small>${row.completed} reviewed · ${awaiting} awaiting review · ${row.overdue} overdue</small>
+      ${link(route('requests', row.latest.id), 'Latest request')}</div>${row.pastWeek >= 2 ? badge('Review default scope', 'denied') : ''}`;
+  })) : '<p>No applied break-glass invocations in this period.</p>';
+  return card('Break-glass usage by role', `<p>Each applied one-hour exception counts once. Two or more invocations for the same role in the last seven days flag its default scope for review.</p>
+    <nav class="gov-subnav" aria-label="Break-glass reporting period">${windows}</nav>${report}`);
+}
+
+function lookupCoverage(state, route) {
+  const { events } = state.governance;
+  const rows = Object.entries(phiLookupSystems).map(([id, name]) => {
+    const lookups = events.filter(event => event.tool === id && event.type === 'Lookup');
+    const limited = lookups.filter(event => event.outcome !== 'Deny').length;
+    const opened = events.filter(event => event.tool === id && event.type === 'Record opened' && work[event.resource]?.type === 'member').length;
+    return `<div><strong>${escape(name)}</strong><small>${lookups.length} lookup ${lookups.length === 1 ? 'attempt' : 'attempts'} · ${limited} ${limited === 1 ? 'result' : 'results'} returned · ${opened} record ${opened === 1 ? 'view' : 'views'} logged</small></div>
+      ${link(route('check', `lookup-${id}`), `Test ${name} lookup`)}`;
+  });
+  return card('PHI lookup coverage', `<p>Exercise the same lookup controls in five system simulations. All use synthetic member records.</p>
+    ${list(rows)}<p>As Security, use Sam Rivera to check DEMO-101 for a limited result, DEMO-102 for the generic denial, and DEMO-103 for masking. Check rate limits in a fresh time window and use the tool filter in Audit to verify evidence.</p>
+    ${link(route('governance', 'audit'), 'Open access audit')}`);
+}
+
+function oversight(state, actor, route, page, period) {
   const g = state.governance;
-  const tabs = { review: 'Review queue', policy: 'Policy controls', exception: 'Exceptions', identity: 'Identity feed', service: 'Service access', reports: 'Access reports' };
+  const tabs = { review: 'Review queue', policy: 'Policy controls', exception: 'Exceptions', identity: 'Identity feed', service: 'Service access', reports: 'Access reports', emergency: 'Break-glass usage', coverage: 'Lookup coverage' };
   const selected = Object.hasOwn(tabs, page) ? page : 'review';
   const people = identityNames(g);
   const roleNames = display(state.roles);
@@ -495,6 +534,8 @@ function oversight(state, actor, route, page) {
         return `${requestLink(request.id, request.label)} · ${duration(grant.duration)} · ${escape(statuses[request.status])} · ${date(request.submitted)}`;
       })));
     },
+    emergency: () => auditRole ? emergencyUsage(state, route, period) : '<p class="empty">Switch to Privacy or Security to see break-glass usage.</p>',
+    coverage: () => auditRole ? lookupCoverage(state, route) : '<p class="empty">Switch to Privacy or Security to see lookup coverage.</p>',
     policy: () => card('Delegate granting authority', manage ? controlForm('authority', select('actor', 'Granting lead', { edi: actorName('edi'), claims: actorName('claims') })
       + select('role', 'Role', roleNames) + select('client', 'Client', clientNames) + select('setting', 'Authority', { enabled: 'May grant', disabled: 'May not grant' })) : readOnly)
       + card('Approved delegation rules', rules('authority', rule => `${escape(actorName(rule.actor))} · ${escape(roleNames[rule.role] ?? rule.role)} · ${escape(clientNames[rule.client])} · ${rule.enabled ? 'May grant' : 'May not grant'}`))
@@ -511,9 +552,10 @@ function oversight(state, actor, route, page) {
       + select('environment', 'Non-production environment', { test: 'Test', staging: 'Staging', development: 'Development' })
       + number('minutes', 'Read-only exception duration (minutes)', 15, 1, 60)) : readOnly)
       + card('Exact lookup exception', manage ? controlForm('lookup-exception',
-        select('person', 'Named user', people) + number('limit', 'Maximum lookups per ten minutes', 6, 4, 12) + number('minutes', 'Exception duration (minutes)', 15, 1, 60)) : readOnly)
+        select('person', 'Named user', people) + select('tool', 'Lookup system', phiLookupSystems, 'falcor')
+        + number('limit', 'Maximum lookups per ten minutes', 6, 4, 12) + number('minutes', 'Exception duration (minutes)', 15, 1, 60)) : readOnly)
       + card('Approved exceptions', rules('data-exception', rule => `${escape(names[rule.person])} · ${escape(work[rule.resource].label)} · ${escape(environments[rule.environment])} · ${rule.until > g.now ? 'Ends' : 'Expired'} ${date(rule.until)}`)
-        + rules('lookup-exception', rule => `${escape(names[rule.person])} · ${rule.limit} exact lookups per ten minutes · ${rule.until > g.now ? 'Ends' : 'Expired'} ${date(rule.until)}`))
+        + rules('lookup-exception', rule => `${escape(names[rule.person])} · ${escape(phiLookupSystems[rule.tool])} · ${rule.limit} exact lookups per ten minutes · ${rule.until > g.now ? 'Ends' : 'Expired'} ${date(rule.until)}`))
       + card('Sensitive access groups', manage ? controlForm('group', input('label', 'Classification name', '', 'maxlength="60" required')
         + select('role', 'Published member lookup role', display(Object.fromEntries(Object.entries(state.roles).filter(([, role]) => role.permissions.includes('member-lookup')))))
         + select('missing', 'Without this role', { deny: 'Deny with a generic message', mask: 'Show a masked read' })

@@ -7,6 +7,39 @@ export const controlNames = {
 };
 export const teams = ['Operations', 'Benefits Support', 'Claims'];
 export const reviewerIds = ['edi', 'claims', 'privacy', 'security'];
+export const phiLookupSystems = {
+  falcor: 'Falcor', claims: 'Claims', insights: 'Conversational Insights', zendesk: 'Zendesk', edi: 'EDI',
+};
+
+export function enablePhiLookup(state) {
+  const g = state.governance;
+  if (g.demo.phiLookup) return false;
+  g.policies.zendesk ??= { ...structuredClone(g.policies.claims), mode: 'manual', training: '', dataClass: 'phi', defaultScope: 'client',
+    reviewers: ['edi', 'privacy'], reviewerCount: undefined, lookupLimit: 3, explicit: false };
+  g.consumers.zendesk ??= { pattern: 'Change events', state: 'current', applied: g.now, lastReconciled: g.now,
+    expected: g.demo.sequence, observed: g.demo.sequence, visible: [] };
+  for (const tool of Object.keys(phiLookupSystems).filter(id => id !== 'falcor')) {
+    const id = `phi-lookup-${tool}`;
+    const role = { name: `${phiLookupSystems[tool]} lookup reviewer`, detail: 'Run an exact member lookup within the assigned client.',
+      tool, permissions: ['member-lookup'], scopes: ['client'], data: 'identified', dataClass: 'phi', signed: true, version: 1 };
+    if (!g.versions[id]) {
+      state.roles[id] = role;
+      g.versions[id] = [{ ...role, at: g.now, actor: 'system' }];
+    }
+    if (!state.roles[id]) continue;
+    for (const client of ['redwood', 'cedar']) {
+      const grant = { id: `${id}-${client}`, person: 'sam', role: id, tool, client, scope: 'client',
+        environment: 'production', from: g.now, source: 'Published example',
+        evidence: { policy: 'Starting example', reason: 'Compare the same synthetic lookup across PHI systems.' } };
+      if (state.grants.some(item => item.id === grant.id)) continue;
+      state.grants.push(grant);
+      g.consumers[tool].visible ??= [];
+      g.consumers[tool].visible.push({ id: grant.id, version: role.version, actions: role.permissions });
+    }
+  }
+  g.demo.phiLookup = true;
+  return true;
+}
 
 export function enableDemoControls(state) {
   const g = state.governance;
@@ -59,8 +92,11 @@ export function activeException(g, kind, person, key) {
 
 export function demoEntitlements(state, tool) {
   const actions = Object.keys(permissions).filter(id => (permissions[id].tool ?? 'plans') === tool);
-  return allGrants(state).filter(grant => resolvedPermissions(state.roles, grant.role).some(id => actions.includes(id)))
-    .map(grant => ({ id: grant.id, version: state.roles[grant.role]?.version, actions: resolvedPermissions(state.roles, grant.role).filter(id => actions.includes(id)) }));
+  return allGrants(state).map(grant => ({
+    id: grant.id,
+    version: state.roles[grant.role]?.version,
+    actions: resolvedPermissions(state.roles, grant.role).filter(id => actions.includes(id) || state.roles[grant.role]?.tool === tool),
+  })).filter(item => item.actions.length);
 }
 
 export function demoSubjects(state, tool, resource, environment) {
