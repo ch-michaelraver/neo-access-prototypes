@@ -1,6 +1,6 @@
 import { startAccessWorkspace } from '../roles-and-permissions/workspace.js';
 import { actors } from '../roles-and-permissions/governance.js';
-import { actorBar, escape } from '../roles-and-permissions/governance-ui.js';
+import { actorBar } from '../roles-and-permissions/governance-ui.js';
 
 const suites = [
   ['Client', '#17686e', '▦', 'Client records and partners'],
@@ -19,17 +19,22 @@ const suites = [
 ];
 
 const sections = {
-  guided: { path: 'dashboard', title: 'Access Controls', area: 'dashboard' },
+  userActions: { path: 'user-actions', title: 'Actions', area: 'users' },
   people: { path: 'users', title: 'Users', area: 'users' },
   clients: { path: 'clients', title: 'Clients', area: 'users' },
   requests: { path: 'requests', title: 'Requests', area: 'users' },
   check: { path: 'check-access', title: 'Check access', area: 'users' },
+  roleActions: { path: 'role-actions', title: 'Actions', area: 'roles' },
   roles: { path: 'roles', title: 'Roles', area: 'roles' },
   permissions: { path: 'permissions', title: 'Permissions', area: 'roles' },
   governance: { path: 'governance', title: 'Governance', area: 'roles' },
   activity: { path: 'activity', title: 'Activity', area: 'roles' },
 };
 const details = { person: 'people', client: 'clients', role: 'roles', permission: 'permissions' };
+const areas = {
+  users: { title: 'User Management', actionsTab: 'userActions' },
+  roles: { title: 'Role Management', actionsTab: 'roleActions' },
+};
 const routeSections = Object.fromEntries(Object.entries(sections).map(([key, { path }]) => [path, key]));
 const accountDialog = document.querySelector('#account-dialog');
 const accountButton = document.querySelector('#account-button');
@@ -40,13 +45,15 @@ const actorKey = 'neo-workforce-access-actor';
 
 function resolveView(hash) {
   const [segment, id] = hash.slice(1).split('/');
-  const section = Object.hasOwn(routeSections, segment) ? routeSections[segment] : 'guided';
-  const page = id ? Object.keys(details).find(key => details[key] === section) ?? section : section;
-  return { mode: 'guided', page: page ?? 'guided', id };
+  const section = Object.hasOwn(routeSections, segment) ? routeSections[segment] : areas.users.actionsTab;
+  const { area } = sections[section];
+  const detail = id && Object.keys(details).find(key => details[key] === section);
+  const page = section === areas[area].actionsTab ? 'guided' : detail || section;
+  return { mode: 'guided', page, area, id };
 }
 
-function makeRoute(view, page = 'guided', id) {
-  const section = sections[details[page] ?? page] ?? sections.guided;
+function makeRoute({ area }, page, id) {
+  const section = sections[details[page] ?? page] ?? sections[areas[area].actionsTab];
   return `#${section.path}${id ? `/${id}` : ''}`;
 }
 
@@ -75,7 +82,8 @@ function canRunAction(actor, action) {
 }
 
 function workspace({ view, current, actor, data, route, contents }) {
-  const active = sections[current];
+  const area = areas[view.area];
+  const active = current === 'guided' ? area.actionsTab : current;
   const identity = actors[actor];
   const label = `Signed in as ${identity.name}`;
   document.querySelector('#role-context').textContent = identity.duty;
@@ -87,45 +95,24 @@ function workspace({ view, current, actor, data, route, contents }) {
   accountButton.title = label;
   accountButton.textContent = identity.name[0];
   for (const link of document.querySelectorAll('[data-nav]')) {
-    if (link.dataset.nav === active.area) link.setAttribute('aria-current', 'page');
+    if (link.dataset.nav === view.area) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (current === 'guided') return `<div class="access-dashboard">${contents}</div>`;
-  const tabs = Object.entries(sections).filter(([, section]) => section.area === active.area);
-  const heading = active.area === 'users' ? 'User Management' : 'Role Management';
+  const tabs = Object.entries(sections).filter(([, section]) => section.area === view.area);
   return `<div class="app-section">
-    <div class="workspace-label">${heading}</div>
-    <nav class="workspace-tabs" aria-label="${heading}">${tabs.map(([id, tab]) => `<a href="${route(id)}"${id === current ? ' aria-current="page"' : ''}>${tab.title}</a>`).join('')}</nav>
+    <div class="workspace-label">${area.title}</div>
+    <nav class="workspace-tabs" aria-label="${area.title}">${tabs.map(([id, tab]) => `<a href="${route(id)}"${id === active ? ' aria-current="page"' : ''}>${tab.title}</a>`).join('')}</nav>
     <div class="app-content">${contents}</div>
   </div>`;
 }
 
-function guided({ actor, data, route, title }) {
-  const group = (heading, contents) => `<section class="panel action-group"><h2>${heading}</h2><ul>${contents}</ul></section>`;
-  const item = (symbol, label, detail, action, destination) => {
-    const body = `<span class="action-symbol" aria-hidden="true">${symbol}</span><span><strong>${label}</strong><small>${detail}</small></span><span class="action-arrow" aria-hidden="true">›</span>`;
-    return `<li>${destination ? `<a href="${route(destination)}">${body}</a>` : `<button type="button" data-action="${action}">${body}</button>`}</li>`;
-  };
-  const tasks = [
-    canRunAction(actor, 'give') && item('+', 'Assign a role', 'Choose a person, a client, and a role.', 'give'),
-    canRunAction(actor, 'change') && item('↔', 'Change a person’s role', 'Replace one role assignment for a client.', 'change'),
-    canRunAction(actor, 'remove') && item('−', 'Remove a person’s role', 'Review the remaining permissions before removing access.', 'remove'),
-    item('✓', 'Check someone’s access', 'See whether they can perform an action on a work item.', '', 'check'),
-  ].filter(Boolean).join('');
-  const roles = [
-    canRunAction(actor, 'create') && item('+', 'Create a role', 'Draft a shared role with its permissions and scope.', 'create'),
-    canRunAction(actor, 'edit') && item('↔', 'Edit role permissions', 'Review the effect of a change before requesting approval.', 'edit'),
-    item('▤', 'Browse roles', 'See permissions, assignments, and published versions.', '', 'roles'),
-    item('⚑', 'Manage governance', 'Review policies, publishing, and audit evidence.', '', 'governance'),
-  ].filter(Boolean).join('');
-  const visible = actors[actor].person ? data.governance.requests.filter(request => request.requester === actor) : data.governance.requests;
-  const pending = visible.filter(request => request.status === 'pending');
-  const queue = pending.filter(request => request.reviewers.includes(actor) && request.requester !== actor && !request.ballots.some(ballot => ballot.actor === actor));
-  return `${title('Access Controls', 'Manage client access and shared role definitions.', `<a class="button" href="${route('requests')}">Access requests${queue.length ? ` (${queue.length})` : ''}</a>`)}
-    <div class="dashboard-actions">${group('People and access', tasks)}${group('Roles and permissions', roles)}</div>
-    <section class="panel request-preview"><div class="request-preview-head"><h2>${queue.length ? 'Awaiting your approval' : 'Requests awaiting approval'}</h2><a class="text-link" href="${route('requests')}">View requests</a></div>
-      ${pending.length ? `<ul>${(queue.length ? queue : pending).slice(0, 4).map(request => `<li><a href="${route('requests', request.id)}">${escape(request.label)}</a><span>${request.ballots.length} of ${request.reviewers.length} approvals</span></li>`).join('')}</ul>` : '<p>There are no requests awaiting approval.</p>'}
-    </section>`;
+function guided({ view, actor, route, title, actionGrid }) {
+  const managingUsers = view.area === 'users';
+  const link = managingUsers
+    ? { href: route('check'), symbol: 'people', heading: 'Check someone’s access', detail: 'See whether they can perform an action on a work item.' }
+    : { href: route('roles'), symbol: 'roles', heading: 'Browse roles', detail: 'See permissions, assignments, and published versions.' };
+  const show = action => ['give', 'change', 'remove'].includes(action) === managingUsers && canRunAction(actor, action);
+  return `${title('What would you like to do?', 'Choose a task and follow the steps.')}${actionGrid({ show, link })}`;
 }
 
 function showDialog(dialog, trigger) {
@@ -164,8 +151,8 @@ startAccessWorkspace({
   storageKey: 'neo-workforce-access-v1',
   resolveView,
   makeRoute,
-  pageTitle({ page }) {
-    const { title } = sections[details[page] ?? page] ?? sections.guided;
+  pageTitle({ page, area }) {
+    const title = page === 'guided' ? areas[area].title : sections[details[page] ?? page].title;
     return `${title} · Neo Workforce`;
   },
   getActor,

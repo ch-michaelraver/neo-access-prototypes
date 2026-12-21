@@ -127,7 +127,7 @@ export function startAccessWorkspace(options) {
     const data = state();
     const context = { view, current, actor, data, browse, route, icon, title, button };
     const contents = !detail && current === 'guided' && options.renderGuided
-      ? options.renderGuided(context)
+      ? options.renderGuided({ ...context, actionGrid })
       : detail ? detail[1](id) : screens[current]();
     return options.renderWorkspace({ ...context, contents });
   }
@@ -234,7 +234,10 @@ export function startAccessWorkspace(options) {
       ${roles.length ? `<ul class="list">${roles.map(key => `<li class="list-row permission-role"><div><strong>${reference(key, 'role')}</strong><small>${peopleCount(unique(allGrants(state()).filter(g => g.role === key).map(g => g.person)).length)} with this role</small></div>${button('Edit role', 'edit', { role: key }, 'quiet')}</li>`).join('')}</ul>` : '<p class="empty">No roles give this permission yet.</p>'}</section>`;
   }
 
-  function guided() {
+  function actionGrid({
+    show = () => true,
+    link = { href: browse('people'), symbol: 'people', heading: 'Check someone’s access', detail: 'See what they can do and where their access comes from.' },
+  } = {}) {
     const actions = [
       ['give', 'give', 'Assign a role', 'Give a person a role for one client.'],
       ['change', 'change', 'Change a person’s role', 'Update what someone can do for a client.'],
@@ -243,9 +246,12 @@ export function startAccessWorkspace(options) {
       ['create', 'roles', 'Create a role', 'Choose permissions for a new role.'],
     ];
     const tile = (symbol, heading, detail) => `<span class="card-icon">${icon(symbol)}</span><span><strong>${heading}</strong><small>${detail}</small></span><span class="row-arrow" aria-hidden="true">›</span>`;
-    return `${title('What would you like to do?', 'Choose a task and follow the steps.')}
-      <div class="action-grid">${actions.map(([action, symbol, heading, detail]) => `<button type="button" class="action-tile" data-action="${action}">${tile(symbol, heading, detail)}</button>`).join('')}
-      <a class="action-tile" href="${browse('people')}">${tile('people', 'Check someone’s access', 'See what they can do and where their access comes from.')}</a></div>`;
+    return `<div class="action-grid">${actions.filter(([action]) => show(action)).map(([action, symbol, heading, detail]) => `<button type="button" class="action-tile" data-action="${action}">${tile(symbol, heading, detail)}</button>`).join('')}
+      <a class="action-tile" href="${link.href}">${tile(link.symbol, link.heading, link.detail)}</a></div>`;
+  }
+
+  function guided() {
+    return `${title('What would you like to do?', 'Choose a task and follow the steps.')}${actionGrid()}`;
   }
 
   function activity() {

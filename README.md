@@ -4,7 +4,7 @@ Three interactive prototypes for managing workforce access in Neo.
 
 - [Client access prototype](https://ch-michaelraver.github.io/neo-access-prototypes/) compares a person, a client, a guided action, and an access request as starting points.
 - [Roles and permissions prototype](https://ch-michaelraver.github.io/neo-access-prototypes/roles-and-permissions/) compares People, Clients, Roles, and Guided actions. Each experience connects a person’s client access to the roles and permissions that grant it. Changes to shared roles preview their effect across clients.
-- [Access Controls prototype](https://ch-michaelraver.github.io/neo-access-prototypes/access-controls/) opens to Guided actions inside the Neo Workforce navigation. It includes User Management, Role Management, and the Workforce Suites picker with Access Controls enabled.
+- [Access Controls prototype](https://ch-michaelraver.github.io/neo-access-prototypes/access-controls/) opens to the Actions tab in User Management. Role Management also opens to its own Actions tab. The Workforce navigation links to the Neo console Dashboard and includes the Workforce Suites picker with Access Controls enabled.
 
 ## Run it
 
