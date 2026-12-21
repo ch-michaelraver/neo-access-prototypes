@@ -1,6 +1,6 @@
 import { startAccessWorkspace } from '../roles-and-permissions/workspace.js';
 import { actors } from '../roles-and-permissions/governance.js';
-import { actorBar } from '../roles-and-permissions/governance-ui.js';
+import { actorBar, escape } from '../roles-and-permissions/governance-ui.js';
 
 const suites = [
   ['Client', '#17686e', '▦', 'Client records and partners'],
@@ -19,6 +19,7 @@ const suites = [
 ];
 
 const sections = {
+  dashboard: { path: 'dashboard', area: 'dashboard' },
   userActions: { path: 'user-actions', title: 'Actions', area: 'users' },
   people: { path: 'users', title: 'Users', area: 'users' },
   clients: { path: 'clients', title: 'Clients', area: 'users' },
@@ -32,8 +33,9 @@ const sections = {
 };
 const details = { person: 'people', client: 'clients', role: 'roles', permission: 'permissions' };
 const areas = {
-  users: { title: 'User Management', actionsTab: 'userActions' },
-  roles: { title: 'Role Management', actionsTab: 'roleActions' },
+  dashboard: { title: 'Dashboard', landing: 'dashboard' },
+  users: { title: 'User Management', landing: 'userActions' },
+  roles: { title: 'Role Management', landing: 'roleActions' },
 };
 const routeSections = Object.fromEntries(Object.entries(sections).map(([key, { path }]) => [path, key]));
 const accountDialog = document.querySelector('#account-dialog');
@@ -45,15 +47,15 @@ const actorKey = 'neo-workforce-access-actor';
 
 function resolveView(hash) {
   const [segment, id] = hash.slice(1).split('/');
-  const section = Object.hasOwn(routeSections, segment) ? routeSections[segment] : areas.users.actionsTab;
+  const section = Object.hasOwn(routeSections, segment) ? routeSections[segment] : areas.users.landing;
   const { area } = sections[section];
   const detail = id && Object.keys(details).find(key => details[key] === section);
-  const page = section === areas[area].actionsTab ? 'guided' : detail || section;
+  const page = section === areas[area].landing ? 'guided' : detail || section;
   return { mode: 'guided', page, area, id };
 }
 
 function makeRoute({ area }, page, id) {
-  const section = sections[details[page] ?? page] ?? sections[areas[area].actionsTab];
+  const section = sections[details[page] ?? page] ?? sections[areas[area].landing];
   return `#${section.path}${id ? `/${id}` : ''}`;
 }
 
@@ -83,7 +85,7 @@ function canRunAction(actor, action) {
 
 function workspace({ view, current, actor, data, route, contents }) {
   const area = areas[view.area];
-  const active = current === 'guided' ? area.actionsTab : current;
+  const active = current === 'guided' ? area.landing : current;
   const identity = actors[actor];
   const label = `Signed in as ${identity.name}`;
   document.querySelector('#role-context').textContent = identity.duty;
@@ -98,6 +100,7 @@ function workspace({ view, current, actor, data, route, contents }) {
     if (link.dataset.nav === view.area) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  if (view.area === 'dashboard') return contents;
   const tabs = Object.entries(sections).filter(([, section]) => section.area === view.area);
   return `<div class="app-section">
     <div class="workspace-label">${area.title}</div>
@@ -106,7 +109,48 @@ function workspace({ view, current, actor, data, route, contents }) {
   </div>`;
 }
 
-function guided({ view, actor, route, title, actionGrid }) {
+function suiteIdentity([name, color, glyph, detail]) {
+  return `<span class="suite-icon" style="--suite-color:${color}" aria-hidden="true">${glyph || '<span class="rail-icon shield-icon"></span>'}</span>
+    <span class="suite-description"><strong>${name}</strong><small>${detail}</small></span>`;
+}
+
+function dashboard({ actor, data, route }) {
+  const identity = actors[actor];
+  const approvals = data.governance.requests
+    .filter(request => request.status === 'pending' && request.requester !== actor && request.reviewers.includes(actor) && !request.ballots.some(ballot => ballot.actor === actor))
+    .sort((first, second) => first.submitted - second.submitted);
+  const queue = approvals.length
+    ? `<ul class="panel dashboard-queue">${approvals.slice(0, 8).map(request => `<li>
+      <a href="${route('requests', request.id)}"><span><strong>${escape(request.label)}</strong><small>Access Controls</small></span><span class="context-chip context-global">Awaiting approval</span></a>
+    </li>`).join('')}</ul>`
+    : `<div class="panel dashboard-empty"><strong>You're all caught up</strong><p>No open tasks are waiting on you.</p></div>`;
+  const shortcuts = suites.map(suite => {
+    const card = suiteIdentity(suite);
+    return suite[0] === 'Access Controls'
+      ? `<li><a class="suite-card" href="${route('userActions')}">${card}</a></li>`
+      : `<li><button class="suite-card" type="button" disabled>${card}</button></li>`;
+  }).join('');
+  return `<div class="dashboard">
+    <section class="dashboard-greeting" aria-labelledby="dashboard-greeting">
+      <h1 id="dashboard-greeting">Welcome back, ${escape(identity.name)}</h1>
+      <p class="dashboard-role">Acting as <strong>${escape(identity.duty)}</strong></p>
+    </section>
+    <section class="dashboard-section" aria-labelledby="dashboard-queue">
+      <div class="dashboard-section-heading"><h2 id="dashboard-queue">Your work queue</h2>${approvals.length ? `<a class="text-link" href="${route('requests')}">View requests <span aria-hidden="true">→</span></a>` : ''}</div>
+      <p>Open tasks assigned to you or your groups.</p>
+      ${queue}
+    </section>
+    <section class="dashboard-section" aria-labelledby="dashboard-quick-access">
+      <h2 id="dashboard-quick-access">Quick access</h2>
+      <p>Jump into a workforce suite.</p>
+      <ul class="dashboard-suites">${shortcuts}</ul>
+    </section>
+  </div>`;
+}
+
+function landingPage(context) {
+  const { view, actor, route, title, actionGrid } = context;
+  if (view.area === 'dashboard') return dashboard(context);
   const managingUsers = view.area === 'users';
   const link = managingUsers
     ? { href: route('check'), symbol: 'people', heading: 'Check someone’s access', detail: 'See whether they can perform an action on a work item.' }
@@ -127,12 +171,9 @@ function showDialog(dialog, trigger) {
 }
 
 const suiteGrid = document.querySelector('#suite-grid');
-suiteGrid.innerHTML = suites.map(([name, color, glyph, detail]) => {
-  const active = name === 'Access Controls';
-  return `<button class="suite-card" type="button"${active ? ' aria-current="true"' : ' disabled'}>
-    <span class="suite-icon" style="--suite-color:${color}" aria-hidden="true">${active ? '<span class="rail-icon shield-icon"></span>' : glyph}</span>
-    <span><strong>${name}</strong><small>${detail}</small></span>
-  </button>`;
+suiteGrid.innerHTML = suites.map(suite => {
+  const active = suite[0] === 'Access Controls';
+  return `<button class="suite-card" type="button"${active ? ' aria-current="true"' : ' disabled'}>${suiteIdentity(suite)}</button>`;
 }).join('');
 suiteGrid.querySelector('[aria-current]').addEventListener('click', () => suiteDialog.close());
 showDialog(suiteDialog, suiteButton);
@@ -159,5 +200,5 @@ startAccessWorkspace({
   onActorChange,
   canRunAction,
   renderWorkspace: workspace,
-  renderGuided: guided,
+  renderGuided: landingPage,
 });

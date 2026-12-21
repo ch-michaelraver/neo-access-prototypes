@@ -106,6 +106,25 @@ body.workforce.rail-collapsed { --rail-width: 72px; }
 .workspace-tabs a:hover { color: var(--teal); }
 .workspace-tabs a[aria-current] { border-color: var(--teal-line); color: var(--ink); font-weight: 600; }
 
+.dashboard { display: grid; gap: 38px; }
+.dashboard-greeting h1 { font-size: 24px; line-height: 1.3; letter-spacing: -.3px; }
+.dashboard-role { display: inline-block; margin-top: 12px; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--pill); background: var(--surface); color: var(--secondary-ink); font-size: 12px; }
+.dashboard-section h2 { font-size: 18px; font-weight: 600; }
+.dashboard-section p { margin-top: 5px; color: var(--secondary-ink); line-height: 1.5; }
+.dashboard-section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.dashboard-empty, .dashboard-queue, .dashboard-suites { margin-top: 16px; }
+.dashboard-empty { padding: 23px 16px; text-align: center; }
+.dashboard-queue, .dashboard-suites { padding: 0; list-style: none; }
+.dashboard-queue li + li { border-top: 1px solid var(--line); }
+.dashboard-queue a { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; padding: 12px 16px; border-radius: var(--radius); text-decoration: none; }
+.dashboard-queue a:hover { background: var(--surface); }
+.dashboard-queue small { display: block; margin-top: 3px; color: var(--muted); }
+.dashboard-suites { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.dashboard-suites .suite-card { width: 100%; height: 100%; border-color: var(--line); background: var(--paper); box-shadow: 0 1px 2px #0f172a0d; text-decoration: none; }
+.dashboard-suites a.suite-card:hover { background: var(--surface); border-color: #b7c3e6; }
+.dashboard-suites .suite-description { min-width: 0; }
+.dashboard-suites .suite-description small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
 #suite-dialog { width: min(672px, calc(100% - 24px)); }
 #suite-dialog .dialog-top { position: sticky; top: 0; z-index: 1; align-items: center; padding: 16px 20px 8px; border: 0; background: var(--paper); }
 #suite-title { font-size: 20px; }
@@ -127,6 +146,7 @@ body.workforce.rail-collapsed { --rail-width: 72px; }
 
 @media (max-width: 960px) {
   .workforce main.container { width: calc(100% - 40px); }
+  .dashboard-suites { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 700px) {
@@ -144,6 +164,8 @@ body.workforce.rail-collapsed { --rail-width: 72px; }
 }
 
 @media (max-width: 540px) {
+  .dashboard { gap: 26px; }
+  .dashboard-suites { grid-template-columns: minmax(0, 1fr); }
   .suite-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .suite-dialog-body { padding-inline: 12px; }
   .suite-card { padding-block: 7px; }
