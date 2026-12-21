@@ -15,6 +15,7 @@ export function startAccessWorkspace(options) {
   let notificationTimer;
   let states = readStates();
   let actor = options.getActor?.() ?? 'admin';
+  let environment = options.getEnvironment?.();
   let lastResult;
   let auditResult;
 
@@ -44,6 +45,10 @@ export function startAccessWorkspace(options) {
     } catch {
       return;
     }
+  }
+
+  function workspaceGrants() {
+    return allGrants(state()).filter(grant => !environment || (grant.environment ?? 'production') === environment);
   }
 
   function refreshIfChanged() {
@@ -122,9 +127,9 @@ export function startAccessWorkspace(options) {
     const screens = {
       people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided,
       activity: () => options.renderActivity?.({ actor, data: state(), route, title }) ?? activity(),
-      requests: () => requestsScreen(state(), actor, route, id),
-      check: () => accessScreen(route, lastResult, id, simulation),
-      governance: () => governanceScreen(state(), actor, route, id, auditResult, simulation),
+      requests: () => requestsScreen(state(), actor, route, id, environment),
+      check: () => accessScreen(route, lastResult, id, simulation, environment),
+      governance: () => governanceScreen(state(), actor, route, id, auditResult, simulation, environment),
     };
     const details = { person: [people, profile, 'people'], client: [clients, clientPage, 'clients'], role: [state().roles, rolePage, 'roles'], permission: [permissions, permissionPage, 'permissions'] };
     const detail = Object.hasOwn(details, page) && Object.hasOwn(details[page][0], id) ? details[page] : null;
@@ -135,7 +140,7 @@ export function startAccessWorkspace(options) {
       persist();
     }
     const data = state();
-    const context = { view, current, actor, data, browse, route, icon, title, button };
+    const context = { view, current, actor, environment, data, browse, route, icon, title, button };
     const contents = !detail && current === 'guided' && options.renderGuided
       ? options.renderGuided({ ...context, actionGrid })
       : detail ? detail[1](id) : screens[current]();
@@ -153,7 +158,7 @@ export function startAccessWorkspace(options) {
   }
 
   function directory() {
-    const grants = allGrants(state());
+    const grants = workspaceGrants();
     const entries = Object.keys(state().governance.identities).sort((a, b) => people[a].name.localeCompare(people[b].name)).map(id => {
       const assignments = grants.filter(grant => grant.person === id);
       const count = options.scopeProfilesByClient
@@ -253,7 +258,7 @@ export function startAccessWorkspace(options) {
   }
 
   function profile(id) {
-    const grants = allGrants(state()).filter(g => g.person === id);
+    const grants = workspaceGrants().filter(g => g.person === id);
     if (options.scopeProfilesByClient) {
       const clientIds = Object.keys(clients);
       const selected = Object.hasOwn(clients, view.client)
@@ -277,7 +282,7 @@ export function startAccessWorkspace(options) {
   }
 
   function clientPage(id) {
-    const grants = allGrants(state()).filter(g => g.client === id);
+    const grants = workspaceGrants().filter(g => g.client === id);
     const roles = unique(grants.map(g => g.role));
     return `<a class="back-link" href="${browse('clients')}">← Client directory</a>
       ${title(name(id, 'client'), 'Manage roles for people who work with this client.', button('+ Assign role', 'give', { client: id }, 'primary'))}
@@ -340,7 +345,7 @@ export function startAccessWorkspace(options) {
   function openFlow(button) {
     if (refreshIfChanged()) return;
     const { action, id, person = '', client = '', role = '', permission = '' } = button.dataset;
-    const grant = allGrants(state()).find(item => item.id === id && !item.team);
+    const grant = workspaceGrants().find(item => item.id === id && !item.team);
     flow = {
       action, permission, grant, person: grant?.person ?? person, client: grant?.client ?? client,
       role: action === 'change' ? '' : role, personFixed: Boolean(person || grant), clientFixed: Boolean(client || grant),
@@ -369,7 +374,7 @@ export function startAccessWorkspace(options) {
   }
 
   function targetGrants() {
-    return allGrants(state()).filter(g => !g.team && g.person === flow.person && g.client === flow.client);
+    return workspaceGrants().filter(g => !g.team && g.person === flow.person && g.client === flow.client);
   }
 
   function grantPicker() {
@@ -382,10 +387,10 @@ export function startAccessWorkspace(options) {
 
   function optionsFor(field) {
     if (field === 'person') {
-      return Object.keys(state().governance.identities).filter(id => flow.action === 'give' || allGrants(state()).some(grant => !grant.team && grant.person === id));
+      return Object.keys(state().governance.identities).filter(id => flow.action === 'give' || workspaceGrants().some(grant => !grant.team && grant.person === id));
     }
     if (field === 'client') {
-      return Object.keys(clients).filter(id => flow.action === 'give' || allGrants(state()).some(grant => !grant.team && grant.person === flow.person && grant.client === id));
+      return Object.keys(clients).filter(id => flow.action === 'give' || workspaceGrants().some(grant => !grant.team && grant.person === flow.person && grant.client === id));
     }
     return Object.keys(state().roles).filter(id => id !== flow.grant?.role && !state().roles[id].permissions.includes(flow.permission));
   }
@@ -427,7 +432,7 @@ export function startAccessWorkspace(options) {
 
   function assignmentReview() {
     const { action, person, client, grant, role } = flow;
-    const before = allGrants(state()).filter(g => g.person === person && g.client === client);
+    const before = workspaceGrants().filter(g => g.person === person && g.client === client);
     const after = before.filter(g => g.id !== grant?.id);
     if (action !== 'remove') after.push({ role });
     const roles = state().roles;
@@ -438,6 +443,7 @@ export function startAccessWorkspace(options) {
     const otherDirect = before.filter(g => !g.team && g.id !== grant?.id);
     return `${summary([
       ['Person', name(person, 'person')], ['Client', name(client, 'client')],
+      ...(environment ? [['Environment', environments[environment]]] : []),
       ['Direct role', action === 'remove' ? `${name(grant.role, 'role')} will be removed` : grant ? `${name(grant.role, 'role')} → ${name(role, 'role')}` : name(role, 'role')],
       ...(otherDirect.length ? [['Other direct roles', otherDirect.map(g => name(g.role, 'role')).join(', ')]] : []),
       ...(changes.added.length ? [['Gains', permissionNames(changes.added)]] : []),
@@ -613,7 +619,7 @@ export function startAccessWorkspace(options) {
       const error = !['admin', 'edi', 'claims', 'security'].includes(actor) ? 'Switch to a granting role or submit your own access request in Requests.' : '';
       if (error) { showFlowError(error); return; }
       const target = action === 'remove' ? grant.role : role;
-      const next = { person, client, role: target, tool: roleTool(data.roles[target]), environment: grant?.environment ?? 'production',
+      const next = { person, client, role: target, tool: roleTool(data.roles[target]), environment: environment ?? grant?.environment ?? 'production',
         scope: grant?.scope ?? 'client', scopeValue: grant?.scopeValue, clients: grant?.clients, resource: grant?.resource, until: grant?.until };
       const requestLabel = `${{ give: 'Assign', change: 'Change to', remove: 'Remove' }[action]} ${data.roles[target].name}`;
       input = { kind: action === 'give' ? 'grant' : action, grants: action === 'remove' ? [] : [next], replaces: grant?.id, before: grant, policyTool: roleTool(data.roles[target]),
@@ -716,6 +722,16 @@ export function startAccessWorkspace(options) {
     event.preventDefault();
     const simulation = options.canSimulateAccess && ['check', 'lookup', 'open'].includes(action);
     const data = Object.fromEntries(new FormData(event.target, event.submitter));
+    if (action === 'environment' && options.getEnvironment && Object.hasOwn(environments, data.environment)) {
+      environment = data.environment;
+      options.onEnvironmentChange?.(environment);
+      lastResult = auditResult = undefined;
+      if (dialog.open) dialog.close();
+      render(false);
+      announce(`Environment switched to ${environments[environment]}.`);
+      return;
+    }
+    if (environment) data.environment = environment;
     if (action === 'lookup') data.hash = await lookupHash(data.lookup);
     if (simulation && (!options.canSimulateAccess(actor) || !event.target.isConnected)) return;
     if (refreshIfChanged()) return;
@@ -745,7 +761,7 @@ export function startAccessWorkspace(options) {
 
   document.addEventListener('change', event => {
     const form = event.target.form;
-    if (form?.dataset.govern === 'actor') form.requestSubmit();
+    if (['actor', 'environment'].includes(form?.dataset.govern)) form.requestSubmit();
     if (event.target.name === 'scope' && form?.dataset.govern) {
       for (const node of form.querySelectorAll('[data-scope-field]')) node.hidden = node.dataset.scopeField !== event.target.value;
     }

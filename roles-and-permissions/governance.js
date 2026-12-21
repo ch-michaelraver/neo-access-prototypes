@@ -37,6 +37,24 @@ export const networks = {
 };
 export const defaultNetwork = { redwood: 'summit', cedar: 'cedar', northstar: 'orchard' };
 export const environments = { production: 'Production', staging: 'Staging', test: 'Test', development: 'Development' };
+const initialAssignments = { 'EDI-101': 'priya', 'CLM-101': 'nora', 'CLM-102': 'leon' };
+
+export function requestEnvironment(request) {
+  if (request.grants?.length) return request.grants[0].environment ?? 'production';
+  if (request.kind === 'remove') return request.before?.environment ?? 'production';
+  return request.after?.environment;
+}
+
+export function requestInEnvironment(request, environment) {
+  const target = requestEnvironment(request);
+  return !environment || !target || target === environment;
+}
+
+export function queueAssignments(governance, environment = 'production') {
+  if (environment === 'production' || !governance.demo) return governance.assignments;
+  return governance.environmentAssignments?.[environment] ?? initialAssignments;
+}
+
 export const scopeTypes = {
   client: 'Client', network: 'Network', team: 'Team', tool: 'Tool within a client', platform: 'Platform',
   bounded: 'Named clients', sample: 'Examination sample',
@@ -100,7 +118,7 @@ export function ensureGovernance(state) {
   state.grants.push(...seedGrants.map(([person, client, role], i) => ({ id: `governed-seed-${i}`, person, client, role, source: 'Published example', environment: 'production', from: now - day })));
   state.governance = {
     now, identities, available: true, policies: structuredClone(defaultPolicies), requests: [], events: [], timeline: [],
-    assignments: { 'EDI-101': 'priya', 'CLM-101': 'nora', 'CLM-102': 'leon' },
+    assignments: { ...initialAssignments },
     privacy: { 'DEMO-102': 'vip', 'DEMO-103': 'risk' }, sessions: {},
     relationships: { broker: ['redwood'], member: ['DEMO-101'] },
     eligibility: [{ person: 'sam', role: 'edi-analyst', client: 'redwood', maxHours: 8 }],
@@ -121,9 +139,9 @@ export function record(state, type, actor, message, detail = {}, snapshot = true
   const g = state.governance;
   g.events.unshift({ id: crypto.randomUUID(), at: g.now, type, actor, message, ...structuredClone(detail) });
   if (snapshot) {
-    const { now, identities, available, policies, assignments, privacy, relationships, consumers, controls, capabilities, claimActions, demo } = g;
+    const { now, identities, available, policies, assignments, environmentAssignments, privacy, relationships, consumers, controls, capabilities, claimActions, demo } = g;
     g.timeline.push(structuredClone({ at: now, roles: state.roles, grants: state.grants,
-      governance: { now, identities, available, policies, assignments, privacy, relationships, consumers, controls, capabilities, claimActions, demo: demo ? { rules: demo.rules } : undefined } }));
+      governance: { now, identities, available, policies, assignments, environmentAssignments, privacy, relationships, consumers, controls, capabilities, claimActions, demo: demo ? { rules: demo.rules } : undefined } }));
   }
 }
 
@@ -525,7 +543,9 @@ export function identityChange(state, actor, subject, operation, tool, nextTeam 
         record(state, 'Denied', 'system', request.label, { request: request.id, subject, reason: 'Identity ended before approval.' }, false);
       }
     }
-    for (const key of Object.keys(g.assignments)) if (g.assignments[key] === subject) g.assignments[key] = '';
+    for (const assignments of [g.assignments, ...Object.values(g.environmentAssignments ?? {})]) {
+      for (const key of Object.keys(assignments)) if (assignments[key] === subject) assignments[key] = '';
+    }
     propagate(state, 'revocation', `${peoplePlus[subject].name} deactivated`);
   } else if (operation === 'move') {
     if (!nextTeam || nextTeam === identity.team || identity.status !== 'active') return 'Choose a different team for an active identity.';
@@ -575,8 +595,13 @@ export function changeAssignment(state, actor, id, subject, reason, environment)
   if (!item?.queue || !['claims', 'edi'].includes(actor) || (item.tool === 'claims' ? actor !== 'claims' : actor !== 'edi')) return 'A lead for this work queue can reassign the item.';
   if (!reason.trim()) return 'Enter a reassignment reason.';
   if (subject && !allGrants(state).some(grant => grant.person === subject && rolePermissions(state, grant.role).includes(item.read) && scopeMatches(grant, item, id, environment, g.identities[subject]))) return 'Choose an active person with matching access to this queue.';
-  const before = g.assignments[id];
-  g.assignments[id] = subject;
+  if (g.demo && environment !== 'production') {
+    g.environmentAssignments ??= {};
+    g.environmentAssignments[environment] ??= { ...initialAssignments };
+  }
+  const assignments = queueAssignments(g, environment);
+  const before = assignments[id];
+  assignments[id] = subject;
   record(state, 'Work reassigned', actor, item.label, { resource: id, subject, reason, before, after: subject });
   return '';
 }
@@ -647,7 +672,7 @@ export function checkAccess(state, { person, id, action, environment, token, mfa
   if (policy.training && !(identity.training[policy.training] > g.now) && token === 'workforce') return refuse('Required training is due.');
   const emergency = qualified.some(grant => grant.source === 'Emergency' && grant.resource === resourceId);
   const sample = qualified.some(grant => grant.scope === 'sample' && grant.resource === resourceId);
-  if (resource.queue && token === 'workforce' && g.assignments[resourceId] !== person && !emergency && !sample) return refuse('The work item is assigned to someone else.');
+  if (resource.queue && token === 'workforce' && queueAssignments(g, environment)[resourceId] !== person && !emergency && !sample) return refuse('The work item is assigned to someone else.');
   const groups = rulesOf(g, 'group');
   const group = groups.find(item => item.key === privacy);
   const subgroup = groups.filter(item => item.parent === privacy && item.client === resource.client);
@@ -684,7 +709,7 @@ export function logDecision(state, input, result, { hash, lookedUp = false, open
   const row = work[input.id];
   const source = input.lookupTool && row?.type === 'member' ? { ...row, tool: input.lookupTool } : row?.source ? work[row.source] : row;
   const classification = g.privacy[row?.source ?? input.id] || g.privacy[source?.member];
-  const data = { subject, classification, privacyRoles: result.privacyRoles ?? [], resource: work[input.id] ? input.id : '', tool: result.tool, client: result.client, outcome: result.outcome, reason: result.reason,
+  const data = { subject, environment: input.environment, classification, privacyRoles: result.privacyRoles ?? [], resource: work[input.id] ? input.id : '', tool: result.tool, client: result.client, outcome: result.outcome, reason: result.reason,
     versions: result.versions ?? (g.demo && source ? allGrants(state)
       .filter(grant => grant.person === subject && (!input.lookupTool || roleTool(state.roles[grant.role]) === input.lookupTool)
         && scopeMatches(grant, source, row.source ?? input.id, input.environment, g.identities[subject]))
@@ -742,7 +767,8 @@ export function replay(state, at, input) {
     const result = checkAccess(past, { ...input, person, token: audience(person, past), mfa: true, purpose: 'Retrospective review', official: true });
     return result.outcome === 'Deny' ? [] : [{ person, ...result }];
   });
-  const did = g.events.filter(event => ['Record opened', 'Record edited', 'Payment released'].includes(event.type) && event.resource === input.id && event.at <= at && event.at >= (input.from ?? at - day) && event.outcome !== 'Deny');
+  const did = g.events.filter(event => ['Record opened', 'Record edited', 'Payment released'].includes(event.type) && event.resource === input.id
+    && (!g.demo || (event.environment ?? 'production') === input.environment) && event.at <= at && event.at >= (input.from ?? at - day) && event.outcome !== 'Deny');
   return { could, did };
 }
 
@@ -759,20 +785,21 @@ export function completeBootstrap(state, actor, environment, person, reason) {
   return '';
 }
 
-export function checkReportReach(state, person, actor, tool = 'reporting') {
+export function checkReportReach(state, person, actor, tool = 'reporting', environment = 'production') {
   if (!['privacy', 'security'].includes(actor)) return { error: 'An auditor must run the reach check.' };
   const g = state.governance;
   if (!Object.hasOwn(tools, tool) || !g.identities[person]) return { error: 'Choose a known tool and identity.' };
-  const grants = allGrants(state).filter(item => item.person === person && (g.demo ? ['bounded', 'platform'].includes(item.scope) && item.tool === tool : item.scope === 'bounded'));
+  const grants = allGrants(state).filter(item => item.person === person && (g.demo ? ['bounded', 'platform'].includes(item.scope) && item.tool === tool
+    && (item.environment ?? 'production') === environment : item.scope === 'bounded'));
   const reach = unique(grants.flatMap(item => item.scope === 'platform' ? Object.keys(clients) : item.clients ?? []));
   if (!reach.length) return { error: 'Choose a person with governed cross-client access for this tool.' };
   const results = reach.map(client => {
     const candidates = Object.entries(work).filter(([, item]) => item.client === client && item.tool === tool && !item.source);
-    const count = candidates.filter(([id]) => checkAccess(state, { person, id, action: 'read', environment: 'production', token: 'workforce', mfa: true, purpose: 'Reporting review' }).outcome !== 'Deny').length;
+    const count = candidates.filter(([id]) => checkAccess(state, { person, id, action: 'read', environment, token: 'workforce', mfa: true, purpose: 'Reporting review' }).outcome !== 'Deny').length;
     return { client, candidates: candidates.length, count };
   });
   const count = results.reduce((total, item) => total + item.count, 0);
-  record(state, 'Cross-client read', actor, `${count} allowed ${tool === 'reporting' ? 'report ' : ''}results`, { subject: person, reach, resultCount: count, tool, after: results }, false);
+  record(state, 'Cross-client read', actor, `${count} allowed ${tool === 'reporting' ? 'report ' : ''}results`, { subject: person, environment, reach, resultCount: count, tool, after: results }, false);
   return { message: `Audited ${reach.length} clients and ${count} allowed results.` };
 }
 
@@ -787,14 +814,17 @@ export function bootstrapNominees(g, environment) {
 
 function refreshInFlight(state, subjects, reason) {
   const g = state.governance;
+  const queues = { production: g.assignments, ...g.environmentAssignments };
   for (const person of unique(subjects)) {
     if (g.sessions[person] === 'Active') g.sessions[person] = 'Refresh required';
-    for (const [id, assignee] of Object.entries(g.assignments)) {
-      if (assignee !== person) continue;
-      const item = work[id];
-      if (demoSubjects(state, item.tool, { ...item, id, network: item.network ?? defaultNetwork[item.client] }, 'production').includes(person)) continue;
-      g.assignments[id] = '';
-      record(state, 'Queue access withdrawn', 'system', item.label, { subject: person, resource: id, before: assignee, after: '', reason }, false);
+    for (const [environment, assignments] of Object.entries(queues)) {
+      for (const [id, assignee] of Object.entries(assignments)) {
+        if (assignee !== person) continue;
+        const item = work[id];
+        if (demoSubjects(state, item.tool, { ...item, id, network: item.network ?? defaultNetwork[item.client] }, environment).includes(person)) continue;
+        assignments[id] = '';
+        record(state, 'Queue access withdrawn', 'system', item.label, { subject: person, resource: id, before: assignee, after: '', reason }, false);
+      }
     }
   }
 }

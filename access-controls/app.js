@@ -1,5 +1,5 @@
 import { startAccessWorkspace } from '../roles-and-permissions/workspace.js';
-import { actors } from '../roles-and-permissions/governance.js';
+import { actors, environments, requestInEnvironment } from '../roles-and-permissions/governance.js';
 import { actorBar, escape } from '../roles-and-permissions/governance-ui.js';
 import { renderAccessActivity } from './activity.js';
 
@@ -45,6 +45,7 @@ const suiteDialog = document.querySelector('#suite-dialog');
 const suiteButton = document.querySelector('#switch-suite');
 const collapse = document.querySelector('#toggle-rail');
 const actorKey = 'neo-workforce-access-actor';
+const environmentKey = 'neo-workforce-access-environment';
 
 function resolveView(hash) {
   const [segment, id, client] = hash.slice(1).split('/');
@@ -80,21 +81,41 @@ function onActorChange(actor) {
   }
 }
 
+function getEnvironment() {
+  try {
+    const saved = sessionStorage.getItem(environmentKey);
+    return Object.hasOwn(environments, saved) ? saved : 'production';
+  } catch {
+    return 'production';
+  }
+}
+
+function onEnvironmentChange(environment) {
+  try {
+    sessionStorage.setItem(environmentKey, environment);
+  } catch {
+    return;
+  } finally {
+    if (accountDialog.open) accountDialog.close();
+  }
+}
+
 function canRunAction(actor, action) {
   if (action === 'give') return ['admin', 'security', 'edi', 'claims'].includes(actor);
   return ['admin', 'security'].includes(actor);
 }
 
-function workspace({ view, current, actor, data, route, contents }) {
+function workspace({ view, current, actor, environment, data, route, contents }) {
   const area = areas[view.area];
   const active = current === 'guided' ? area.landing : sections[current].parent ?? current;
   const identity = actors[actor];
   const label = `Signed in as ${identity.name}`;
+  document.querySelector('#environment-context').textContent = environments[environment];
   document.querySelector('#role-context').textContent = identity.duty;
   document.querySelector('#scope-chip').hidden = !(current === 'people' || current === 'roles') || Boolean(view.id);
   document.querySelector('#account-title').textContent = identity.name;
   document.querySelector('#account-duty').textContent = identity.duty;
-  document.querySelector('#session-controls').innerHTML = actorBar(actor, data.governance);
+  document.querySelector('#session-controls').innerHTML = actorBar(actor, data.governance, environment);
   accountButton.setAttribute('aria-label', label);
   accountButton.title = label;
   accountButton.textContent = identity.name[0];
@@ -116,10 +137,10 @@ function suiteIdentity([name, color, glyph, detail]) {
     <span class="suite-description"><strong>${name}</strong><small>${detail}</small></span>`;
 }
 
-function dashboard({ actor, data, route }) {
+function dashboard({ actor, environment, data, route }) {
   const identity = actors[actor];
   const approvals = data.governance.requests
-    .filter(request => request.status === 'pending' && request.requester !== actor && request.reviewers.includes(actor) && !request.ballots.some(ballot => ballot.actor === actor))
+    .filter(request => requestInEnvironment(request, environment) && request.status === 'pending' && request.requester !== actor && request.reviewers.includes(actor) && !request.ballots.some(ballot => ballot.actor === actor))
     .sort((first, second) => first.submitted - second.submitted);
   const queue = approvals.length
     ? `<ul class="panel dashboard-queue">${approvals.slice(0, 8).map(request => `<li>
@@ -200,6 +221,8 @@ startAccessWorkspace({
   },
   getActor,
   onActorChange,
+  getEnvironment,
+  onEnvironmentChange,
   canRunAction,
   scopeProfilesByClient: true,
   advancedGovernance: true,
