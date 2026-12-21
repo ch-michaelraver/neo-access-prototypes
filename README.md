@@ -1,16 +1,17 @@
 # Neo Access Studio
 
-Two interactive usability prototypes for managing people’s access to clients.
+Three interactive prototypes for managing workforce access in Neo.
 
 - [Client access prototype](https://ch-michaelraver.github.io/neo-access-prototypes/) compares a person, a client, a guided action, and an access request as starting points.
 - [Roles and permissions prototype](https://ch-michaelraver.github.io/neo-access-prototypes/roles-and-permissions/) compares People, Clients, Roles, and Guided actions. Each experience connects a person’s client access to the roles and permissions that grant it. Changes to shared roles preview their effect across clients.
+- [Access Controls prototype](https://ch-michaelraver.github.io/neo-access-prototypes/access-controls/) opens to Guided actions inside the Neo Workforce navigation. It includes User Management, Role Management, and the Workforce Suites picker with Access Controls enabled.
 
 ## Run it
 
 Open the [GitHub Pages site](https://ch-michaelraver.github.io/neo-access-prototypes/) or serve this folder locally with `python3 -m http.server 8000` and open `http://localhost:8000/`. The site uses plain HTML, CSS, and JavaScript and needs no build step.
 
-Each experience saves its own changes in the current browser. Use **Reset example data** in the task panel to restore one experience. The app uses a sample workforce directory, role descriptions, team memberships, and approval requests. It simulates access decisions locally and connects to no identity provider or Neo service.
+Each prototype saves its changes in the current browser. In the first two prototypes, use **Reset example data** in the task panel to restore one experience. The Access Controls account menu lets you switch between sample identities for requests and approvals. All three prototypes use sample data and simulate access decisions locally.
 
 ## Evaluate the design
 
-The in-app **Evaluation guide** explains what each approach tests and links to the research behind it. Compare task completion, time, person or client mix-ups, and whether participants can explain the access that remains after a change.
+The first two prototypes include an **Evaluation guide** that explains what each approach tests and links to the research behind it. Compare task completion, time, person or client mix-ups, and whether participants can explain the access that remains after a change.

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Manage workforce access, review requests, and publish roles in Neo Access Controls.">
+  <meta name="theme-color" content="#16244a">
+  <title>Access Controls · Neo Workforce</title>
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../roles-and-permissions/styles.css">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body class="workforce">
+  <a class="skip" href="#main">Skip to content</a>
+  <aside class="workforce-rail" aria-label="Workforce navigation">
+    <button id="switch-suite" class="rail-brand" type="button" aria-label="Switch suite" title="Switch suite" aria-haspopup="dialog" aria-controls="suite-dialog">
+      <span class="rail-icon shield-icon" aria-hidden="true"></span>
+    </button>
+    <div class="rail-suite">
+      <span>Access Controls</span>
+      <button id="toggle-rail" type="button" aria-label="Collapse navigation" aria-expanded="true" title="Collapse navigation">«</button>
+    </div>
+    <a class="rail-link" href="#dashboard" data-nav="dashboard" aria-label="Dashboard" title="Dashboard"><span class="rail-icon home-icon" aria-hidden="true"></span><span class="rail-label">Dashboard</span></a>
+    <div class="rail-divider" aria-hidden="true"></div>
+    <nav aria-label="Suite apps">
+      <a class="rail-link" href="#users" data-nav="users" aria-label="User Management" title="User Management"><span class="rail-icon user-icon" aria-hidden="true"></span><span class="rail-label">User Management</span></a>
+      <a class="rail-link" href="#roles" data-nav="roles" aria-label="Role Management" title="Role Management"><span class="rail-icon key-icon" aria-hidden="true"></span><span class="rail-label">Role Management</span></a>
+    </nav>
+    <div class="rail-account">
+      <button id="account-button" type="button" class="rail-avatar" aria-label="Account" title="Account" aria-haspopup="dialog" aria-controls="account-dialog">A</button>
+    </div>
+  </aside>
+  <header class="workforce-context" aria-label="Operating context">
+    <span class="context-chip">DEV</span>
+    <span class="context-divider" aria-hidden="true"></span>
+    <span id="scope-chip" class="context-chip context-global" hidden>Global</span>
+    <span id="role-context"></span>
+    <span class="build-label">Prototype</span>
+  </header>
+  <main class="container" id="main" tabindex="-1"></main>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <dialog id="suite-dialog" class="workforce-dialog" aria-labelledby="suite-title">
+    <header class="dialog-top"><h2 id="suite-title">Workforce Suites</h2><button class="close-button" type="button" aria-label="Close Workforce Suites">×</button></header>
+    <div class="suite-dialog-body"><div class="suite-grid" id="suite-grid"></div></div>
+  </dialog>
+  <dialog id="account-dialog" class="workforce-dialog" aria-labelledby="account-title">
+    <header class="dialog-top"><div><h2 id="account-title">Account</h2><p id="account-duty"></p></div><button type="button" class="close-button" aria-label="Close account">×</button></header>
+    <div id="session-controls" class="dialog-content"></div>
+  </dialog>
+  <div id="status" class="status" role="status" aria-atomic="true"></div>
+</body>
+</html>
