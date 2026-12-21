@@ -1,6 +1,7 @@
 import { startAccessWorkspace } from '../roles-and-permissions/workspace.js';
 import { actors } from '../roles-and-permissions/governance.js';
 import { actorBar, escape } from '../roles-and-permissions/governance-ui.js';
+import { renderAccessActivity } from './activity.js';
 
 const suites = [
   ['Client', '#17686e', '▦', 'Client records and partners'],
@@ -204,4 +205,5 @@ startAccessWorkspace({
   canSimulateAccess: actor => actor === 'security',
   renderWorkspace: workspace,
   renderGuided: landingPage,
+  renderActivity: renderAccessActivity,
 });

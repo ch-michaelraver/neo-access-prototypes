@@ -117,7 +117,8 @@ export function startAccessWorkspace(options) {
     const { mode, page, id } = view;
     const simulation = options.canSimulateAccess ? { allowed: options.canSimulateAccess(actor) } : null;
     const screens = {
-      people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided, activity,
+      people: directory, clients: clientDirectory, roles: roleDirectory, permissions: permissionDirectory, guided,
+      activity: () => options.renderActivity?.({ actor, data: state(), route, title }) ?? activity(),
       requests: () => requestsScreen(state(), actor, route, id),
       check: () => accessScreen(route, lastResult, id, simulation),
       governance: () => governanceScreen(state(), actor, route, id, auditResult, simulation),
