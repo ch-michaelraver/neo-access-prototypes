@@ -1,4 +1,5 @@
 import { allGrants, clients, people, permissions, sampleRoles, unique, resolvedPermissions } from './model.js';
+import { activeException, approvalPolicy, controlNames, demoEntitlements, demoSubjects, grantAuthority, reviewerIds, rulesOf, teams } from './demo-controls.js';
 
 export const hours = 3_600_000;
 export const day = 24 * hours;
@@ -7,9 +8,12 @@ export const peoplePlus = {
   broker: { name: 'Avery Ellis', job: 'External broker' },
   member: { name: 'Fictional member', job: 'Member portal user' },
   caregiver: { name: 'Fictional caregiver', job: 'Authorized representative' },
+  provider: { name: 'Fictional provider', job: 'Treating provider' },
+  newOperator: { name: 'Alicia Reed', job: 'Operations specialist' },
   intake: { name: 'EDI intake', job: 'Service identity' },
   agent: { name: 'Intake assistant', job: 'Agent identity' },
   bootstrapOperator: { name: 'Taylor Moss', job: 'Nominated bootstrap operator' },
+  bootstrapIdentityNominee: { name: 'Quinn Lee', job: 'Nominated bootstrap operator' },
 };
 export const actors = {
   admin: { name: 'Alex Morgan', duty: 'Access administrator and role author' },
@@ -54,6 +58,12 @@ export const work = {
   'DEMO-103': { label: 'Synthetic high-risk member', tool: 'falcor', client: 'redwood', type: 'member', read: 'member-lookup', data: 'identified', privacy: 'risk' },
   'CI-101': { label: 'Conversation transcript CI-101', tool: 'insights', client: 'redwood', type: 'transcript', read: 'insight-read', data: 'masked' },
   'CI-102': { label: 'Saved search, export or shared summary', tool: 'insights', client: 'redwood', type: 'derived', source: 'CI-101', read: 'insight-read', data: 'masked' },
+  'CI-SUMMARY': { label: 'Conversation summary', source: 'CI-101', demo: true },
+  'CI-INDEX': { label: 'Search index result', source: 'CI-101', demo: true },
+  'CI-EMBEDDING': { label: 'Embedding search result', source: 'CI-101', demo: true },
+  'CI-EXPORT': { label: 'Exported summary', source: 'CI-101', demo: true },
+  'CI-LINK': { label: 'Shared link or cached view', source: 'CI-101', demo: true },
+  'CI-REPORT': { label: 'Scheduled Insights report', source: 'CI-101', demo: true },
   'RPT-101': { label: 'De-identified report · Redwood Works', tool: 'reporting', client: 'redwood', type: 'report', read: 'report-read', data: 'none' },
   'RPT-102': { label: 'De-identified report · Cedar & Co.', tool: 'reporting', client: 'cedar', type: 'report', read: 'report-read', data: 'none' },
   'RPT-103': { label: 'De-identified report · Northstar Foods', tool: 'reporting', client: 'northstar', type: 'report', read: 'report-read', data: 'none' },
@@ -81,7 +91,8 @@ export function ensureGovernance(state) {
   if (state.governance) return state.governance;
   const now = Date.now();
   for (const [id, role] of Object.entries(sampleRoles)) state.roles[id] ??= structuredClone(role);
-  const identities = Object.fromEntries(Object.entries(peoplePlus).map(([id, person]) => [id, {
+  const prototypePeople = ['provider', 'newOperator', 'bootstrapIdentityNominee'];
+  const identities = Object.fromEntries(Object.keys(peoplePlus).filter(id => !prototypePeople.includes(id)).map(id => [id, {
     status: 'active', audience: id === 'broker' ? 'partner' : ['member', 'caregiver'].includes(id) ? 'member' : ['intake', 'agent'].includes(id) ? 'service' : 'workforce',
     team: ['maya', 'priya'].includes(id) ? 'Benefits Support' : 'Operations', training: id === 'jordan' ? {} : { edi: now + 30 * day, falcor: now + 30 * day },
     ...(id === 'intake' || id === 'agent' ? { owner: 'Alex Morgan', rotates: now + 30 * day } : {}),
@@ -110,18 +121,23 @@ export function record(state, type, actor, message, detail = {}, snapshot = true
   const g = state.governance;
   g.events.unshift({ id: crypto.randomUUID(), at: g.now, type, actor, message, ...structuredClone(detail) });
   if (snapshot) {
-    const { now, identities, available, policies, assignments, privacy, relationships, consumers, controls, capabilities, claimActions } = g;
+    const { now, identities, available, policies, assignments, privacy, relationships, consumers, controls, capabilities, claimActions, demo } = g;
     g.timeline.push(structuredClone({ at: now, roles: state.roles, grants: state.grants,
-      governance: { now, identities, available, policies, assignments, privacy, relationships, consumers, controls, capabilities, claimActions } }));
+      governance: { now, identities, available, policies, assignments, privacy, relationships, consumers, controls, capabilities, claimActions, demo: demo ? { rules: demo.rules } : undefined } }));
   }
 }
 
 const audience = (person, state) => state.governance.identities[person]?.audience;
 const version = (state, role) => state.roles[role]?.version ?? 0;
+const isSensitiveRole = (state, id) => rolePermissions(state, id).some(permission => permission.startsWith('restricted'))
+  || rulesOf(state.governance, 'group').some(rule => rule.role === id);
+const dataClassOf = role => role.dataClass ?? (role.data && role.data !== 'none' ? 'phi' : 'none');
 const isWrite = permission => /edit|write|pay|manage|bootstrap|reassign/.test(permission);
 const grantIdentity = grant => [grant.person, grant.role, grant.environment ?? 'production', grant.scope ?? 'client', grant.client, ['network', 'team'].includes(grant.scope) ? grant.scopeValue : '', grant.resource ?? '', (grant.clients ?? []).join(',')].join('|');
 
-function authorizedGrantor(actor, role, scope) {
+function authorizedGrantor(state, actor, role, scope, roleId, client) {
+  const delegated = grantAuthority(state, actor, roleId, client);
+  if (delegated !== undefined && !['platform', 'bounded'].includes(scope)) return delegated;
   const restricted = ['bootstrap', 'restricted-vip', 'restricted-risk', 'manage'].some(p => role.permissions.includes(p));
   if (restricted || ['platform', 'bounded'].includes(scope)) return ['admin', 'security'].includes(actor);
   return actor === 'admin' || (actor === 'edi' && roleTool(role) === 'edi') || (actor === 'claims' && roleTool(role) === 'claims');
@@ -139,15 +155,15 @@ export function checkGrant(state, grant, requester, except) {
   if ((role.scopes ?? ['client', 'tool']).includes(scope) === false) return 'This role cannot be assigned at that scope.';
   if (id === 'fresh-admin' && grant.source !== 'Bootstrap') return 'Use a bootstrap activation in a fresh environment.';
   if (!g.identities[person] || g.identities[person].status !== 'active') return 'The recipient must have an active identity.';
-  if (requester && ['admin', 'edi', 'claims', 'security'].includes(requester) && !authorizedGrantor(requester, role, scope)) return 'Your granting role cannot submit this assignment.';
+  if (requester && ['admin', 'edi', 'claims', 'security'].includes(requester) && !authorizedGrantor(state, requester, role, scope, id, client)) return 'Your granting role cannot submit this assignment.';
   if (roleTool(role) !== tool) return 'Choose the tool associated with this role.';
-  if (g.policies[tool].mode === 'closed' && !['Emergency', 'Bootstrap'].includes(grant.source)) return 'The applicable policy is set to no access.';
+  if (approvalPolicy(state, tool, person).mode === 'closed' && !['Emergency', 'Bootstrap'].includes(grant.source)) return 'The applicable policy is set to no access.';
   if (scope === 'bounded' && (!role.crossClient || !grant.clients?.length || grant.clients.some(id => !clients[id]))) return 'Choose the named clients for this cross-client role.';
   if (scope === 'sample' && (!work[resource]?.sample || work[resource]?.client !== client)) return 'Choose a sample belonging to the selected client.';
   if (scope === 'network' && networks[grant.scopeValue]?.client !== client) return 'Choose the named network for this client.';
   if (scope === 'team' && grant.scopeValue !== g.identities[person].team) return 'Choose the recipient’s current team.';
   if (grant.until && grant.until <= (grant.from ?? g.now)) return 'The end must be after the start.';
-  if (['intake', 'agent'].includes(person) || role.permissions.includes('feed-write')) return 'Use a short-lived service capability for this access.';
+  if (g.identities[person].audience === 'service' || role.permissions.includes('feed-write')) return 'Use a short-lived service capability for this access.';
   const current = state.grants.filter(item => item.id !== except && item.person === person && overlaps(item, grant));
   if (current.some(item => grantIdentity({ ...item, tool }) === grantIdentity(grant))) return 'This person already has this role for this scope and time.';
   if (current.some(item => (id === 'fresh-admin' || item.role === 'fresh-admin') && (item.environment ?? 'production') === environment)) return 'Bootstrap access cannot be combined with standing roles in this environment.';
@@ -155,15 +171,21 @@ export function checkGrant(state, grant, requester, except) {
 }
 
 export function reviewersFor(state, request) {
-  if (['definition', 'policy', 'privacy', 'relationship', 'capability', 'bootstrap'].includes(request.kind)) return request.kind === 'bootstrap' ? ['claims', 'privacy'] : ['edi', 'privacy'];
+  if (['definition', 'policy', 'privacy', 'relationship', 'capability', 'bootstrap', 'demo-control'].includes(request.kind)) return request.kind === 'bootstrap' ? ['claims', 'privacy'] : ['edi', 'privacy'];
   if (request.kind === 'breakglass') return [];
   const grant = request.grants?.[0];
-  const policy = state.governance.policies[grant?.tool ?? request.policyTool ?? 'plans'];
-  const reviewers = policy.reviewers.filter(id => id !== request.requester);
-  if (reviewers.length < policy.reviewers.length) reviewers.push(['edi', 'claims', 'privacy', 'security'].find(id => id !== request.requester && !reviewers.includes(id)));
+  const policy = approvalPolicy(state, grant?.tool ?? request.policyTool ?? 'plans', grant?.person ?? request.before?.person);
+  const count = policy.reviewerCount ?? policy.reviewers.length;
+  const reviewers = policy.reviewers.filter(id => id !== request.requester).slice(0, count);
+  if (!policy.reviewerCount && reviewers.length < count) reviewers.push(['edi', 'claims', 'privacy', 'security'].find(id => id !== request.requester && !reviewers.includes(id)));
   if (grant && (grant.scope === 'bounded' || grant.environment === 'production' && rolePermissions(state, grant.role).some(isWrite)
-      || rolePermissions(state, grant.role).some(p => p.startsWith('restricted')) || ['activate', 'eligibility'].includes(request.kind))) {
-    return unique([reviewers[0], 'privacy', ...reviewers]).filter(id => id !== request.requester);
+      || isSensitiveRole(state, grant.role) || ['activate', 'eligibility'].includes(request.kind))) {
+    const independent = unique([reviewers[0], 'privacy', ...reviewers]).filter(id => id && id !== request.requester);
+    if (state.governance.demo) for (const id of policy.reviewers) {
+      if (independent.length >= 2) break;
+      if (id !== request.requester && !independent.includes(id)) independent.push(id);
+    }
+    return independent;
   }
   return unique(reviewers);
 }
@@ -192,12 +214,28 @@ function requestProblem(state, request) {
     if (JSON.stringify(state.roles[target] ?? null) !== JSON.stringify(before)) return 'The published role changed. Submit a fresh proposal.';
     return validateDefinition(state, target, after);
   }
+  if (kind === 'demo-control') {
+    if (JSON.stringify(state.governance.demo.rules[target] ?? null) !== JSON.stringify(before)) return 'This control has changed. Submit it again.';
+    if (after.kind === 'group' && after.role !== before?.role && (state.grants.some(grant => grant.role === after.role && (!grant.until || grant.until > state.governance.now))
+      || state.governance.requests.some(item => ['pending', 'training'].includes(item.status) && item.grants?.some(grant => grant.role === after.role)))) return 'Publish and select a dedicated role with no existing or pending assignments.';
+    return '';
+  }
+  if (kind === 'capability' && state.governance.demo) {
+    const identity = state.governance.identities[after.person];
+    if (identity?.audience !== 'service' || identity.status !== 'active' || !identity.owner || identity.rotates <= state.governance.now) return 'Choose an active service with an owner and current credentials.';
+    if (work[after.id]?.type !== 'intake' || after.action !== 'edit' || !environments[after.environment] || !Number.isInteger(after.minutes) || after.minutes < 1 || after.minutes > (after.environment === 'production' ? 10 : 30)) return 'Choose a permitted intake action. Production capabilities are limited to ten minutes.';
+  }
   if (kind === 'policy') return JSON.stringify(state.governance.policies[target]) === JSON.stringify(before) ? '' : 'The policy changed. Submit it again.';
   if (kind === 'privacy') return (state.governance.privacy[target] ?? '') === before ? '' : 'The classification changed. Submit it again.';
   if (kind === 'relationship') return JSON.stringify(state.governance.relationships[target] ?? []) === JSON.stringify(before) ? '' : 'The relationship changed. Submit it again.';
+  if (kind === 'bootstrap' && state.governance.demo) {
+    const environment = grants[0]?.environment;
+    if (state.governance.bootstrap[environment] || !bootstrapNominees(state.governance, environment).includes(requester)
+      || allGrants(state).some(grant => grant.role === 'fresh-admin' && grant.environment === environment)) return 'That environment already has bootstrap access or is closed.';
+  }
   if (request.replaces) {
     if (JSON.stringify(state.grants.find(item => item.id === request.replaces)) !== JSON.stringify(before) || (before.until && before.until <= state.governance.now)) return 'The assignment changed. Submit a fresh request.';
-    if (!request.recertification && !authorizedGrantor(requester, state.roles[before.role], before.scope)) return 'Your granting role cannot replace or revoke this assignment.';
+    if (!request.recertification && !authorizedGrantor(state, requester, state.roles[before.role], before.scope, before.role, before.client)) return 'Your granting role cannot replace or revoke this assignment.';
   }
   for (const grant of grants ?? []) {
     const from = Math.max(grant.from ?? state.governance.now, state.governance.now);
@@ -210,17 +248,26 @@ function requestProblem(state, request) {
 
 function propagate(state, type, target, selected = Object.keys(tools)) {
   const g = state.governance;
+  const revision = g.demo ? ++g.demo.sequence : 0;
   for (const [tool, consumer] of Object.entries(g.consumers)) {
+    if (g.demo && selected.includes(tool)) {
+      consumer.expected = revision;
+      consumer.deliveries ??= [];
+      consumer.deliveries.unshift({ revision, type, change: target, at: g.now });
+      consumer.deliveries = consumer.deliveries.slice(0, 20);
+    }
     if (!selected.includes(tool) || (consumer.state !== 'current' && consumer.state !== 'pending')) continue;
     const latency = type === 'revocation' ? g.policies[tool].revokeMinutes : g.policies[tool].grantMinutes;
     if (consumer.pattern === 'Live decision') {
       consumer.state = 'current';
       consumer.applied = g.now;
       consumer.change = target;
+      if (g.demo) synchronizeDemoConsumer(state, tool);
     } else {
       consumer.state = 'pending';
       consumer.due = Math.min(consumer.due ?? Infinity, g.now + latency * 60_000);
       consumer.change = target;
+      if (g.demo && type === 'revocation') consumer.revocationQueued = g.now;
     }
   }
 }
@@ -230,16 +277,21 @@ function applyRequest(state, request) {
   const { kind, target, after, grants, replaces, requester } = request;
   if (kind === 'eligibility') {
     const grant = grants[0];
-    g.eligibility.push({ person: grant.person, client: grant.client, role: grant.role, maxHours: request.maxHours });
+    g.eligibility.push({ person: grant.person, client: grant.client, role: grant.role, maxHours: request.maxHours,
+      ...(g.demo ? { environment: grant.environment, scope: grant.scope, scopeValue: grant.scopeValue, resource: grant.resource, clients: grant.clients } : {}) });
   } else if (kind === 'policy') {
     g.policies[target] = after;
+  } else if (kind === 'demo-control') {
+    const rule = { ...after, request: request.id, ...(after.minutes ? { until: g.now + after.minutes * 60_000 } : {}) };
+    g.demo.rules[target] = rule;
+    if (rule.kind === 'ownership') g.identities[rule.person].owner = actors[rule.owner].name;
   } else if (kind === 'privacy') {
     g.privacy[target] = after;
   } else if (kind === 'relationship') {
     g.relationships[target] = after;
     propagate(state, 'revocation', request.label, ['claims', 'reporting']);
   } else if (kind === 'capability') {
-    (g.capabilities ??= []).push({ ...after, until: g.now + after.minutes * 60_000, approvals: request.ballots.map(b => b.actor) });
+    (g.capabilities ??= []).push({ ...after, ...(g.demo ? { idKey: request.id, request: request.id, owner: g.identities[after.person].owner } : {}), until: g.now + after.minutes * 60_000, approvals: request.ballots.map(b => b.actor) });
   } else {
     if (replaces) {
       const old = state.grants.find(grant => grant.id === replaces);
@@ -248,18 +300,23 @@ function applyRequest(state, request) {
     for (const grant of grants ?? []) {
       const from = Math.max(grant.from ?? g.now, g.now);
       const limit = grant.duration ? from + grant.duration * hours : grant.until;
-      const training = g.policies[grant.tool].training || grant.training;
-      const reviewAt = Math.min(from + g.policies[grant.tool].reviewDays * day, grant.duration >= 168 ? from + grant.duration * hours / 2 : Infinity);
+      const policy = approvalPolicy(state, grant.tool, grant.person);
+      const training = policy.training || grant.training;
+      const reviewAt = Math.min(from + policy.reviewDays * day, grant.duration >= 168 ? from + grant.duration * hours / 2 : Infinity);
       state.grants.push({ ...grant, id: crypto.randomUUID(), from, until: limit, source: grant.source ?? 'Governed request', training,
-        reviewAt, request: request.id, requester, approvers: request.ballots.map(b => b.actor) });
+        reviewAt, request: request.id, requester, approvers: request.ballots.map(b => b.actor),
+        ...(g.demo ? { evidence: { policy: request.automatic ?? 'Independent approval', reason: request.reason, ballots: request.ballots } } : {}) });
     }
   }
   request.status = 'applied';
   request.applied = g.now;
-  request.attestation = request.automatic || 'Two-person demo attestation';
+  request.attestation = request.automatic || (g.demo ? `${request.ballots.length} independent demo approval${request.ballots.length === 1 ? '' : 's'}` : 'Two-person demo attestation');
+  if (g.demo && kind === 'breakglass') request.reviewDue = g.now + day;
   if (['grant', 'change', 'remove', 'activate', 'breakglass', 'privacy'].includes(kind)) {
-    const changedTools = kind === 'privacy' ? ['falcor', 'claims', 'insights'] : unique([request.policyTool, ...(grants ?? []).map(grant => grant.tool)].filter(Boolean));
+    const changedTools = kind === 'privacy' ? ['falcor', 'claims', 'insights'] : unique([request.policyTool, ...(grants ?? []).map(grant => grant.tool),
+      ...(g.demo ? [request.before, ...(grants ?? [])].filter(Boolean).flatMap(grant => rolePermissions(state, grant.role).map(key => permissions[key]?.tool ?? 'plans')) : [])].filter(Boolean));
     propagate(state, replaces || kind === 'privacy' ? 'revocation' : 'grant', request.label, changedTools);
+    if (g.demo && replaces) refreshInFlight(state, [request.before.person], request.label);
   }
   record(state, 'Applied', 'system', request.label, { request: request.id, requester, before: request.before, after: request.after ?? grants ?? [], reason: request.reason, attestation: request.attestation });
 }
@@ -268,36 +325,52 @@ export function submitRequest(state, input, actor) {
   const g = state.governance;
   const request = { ...structuredClone(input), id: crypto.randomUUID(), requester: actor, submitted: g.now, status: 'pending', ballots: [] };
   if (!request.reason?.trim()) return { error: 'Enter a reason for the request.' };
+  if (g.demo && ['grant', 'eligibility', 'activate', 'breakglass', 'bootstrap'].includes(request.kind)
+    && !actors[actor]?.person && !['admin', 'edi', 'claims', 'security'].includes(actor)
+    && !(request.kind === 'bootstrap' && bootstrapNominees(g, request.grants[0].environment).includes(actor))) return { error: 'Use a granting role or submit a request for your own identity.' };
   if (request.grants?.some(grant => grant.person !== actors[actor]?.person) && actors[actor]?.person) return { error: 'Submit only for your own demo identity.' };
-  if (['policy', 'privacy', 'relationship', 'capability', 'definition', 'change', 'remove'].includes(request.kind) && !['admin', 'security'].includes(actor) && !(request.kind === 'remove' && request.recertification && ['edi', 'claims', 'privacy'].includes(actor))) return { error: 'Switch to an administrator or role author to submit this change.' };
-  if (request.kind === 'bootstrap' && (actor !== 'security' || g.bootstrap[request.grants[0].environment] || !request.stepup)) return { error: 'Bootstrap requires a nominated operator, step-up, and a fresh environment.' };
+  if (['policy', 'privacy', 'relationship', 'capability', 'definition', 'demo-control', 'change', 'remove'].includes(request.kind) && !['admin', 'security'].includes(actor) && !(request.kind === 'remove' && request.recertification && ['edi', 'claims', 'privacy'].includes(actor))) return { error: 'Switch to an administrator or role author to submit this change.' };
+  if (request.kind === 'bootstrap' && (!bootstrapNominees(g, request.grants[0].environment).includes(actor) || g.bootstrap[request.grants[0].environment] || !request.stepup)) return { error: 'Bootstrap requires a nominated operator, step-up, and a fresh environment.' };
   const problem = requestProblem(state, request);
   if (problem) return { error: problem };
   const grant = request.grants?.[0];
-  const policy = g.policies[grant?.tool];
+  const policy = approvalPolicy(state, grant?.tool, grant?.person);
   if (grant && ['grant', 'change'].includes(request.kind) && !policy.allowStanding && !(grant.duration || grant.until)) return { error: 'This tool requires an end date. Submit a time-boxed access request.' };
   if (grant && grant.duration > policy.maxHours) return { error: `This policy allows up to ${policy.maxHours} hours.` };
   if (request.grants?.some(item => item.until && item.until <= g.now)) return { error: 'Choose an end time in the future.' };
   if (request.kind === 'activate' || request.kind === 'breakglass') {
-    const ent = g.eligibility.find(item => item.person === grant.person && item.role === grant.role && item.client === grant.client);
+    const ent = g.eligibility.find(item => item.person === grant.person && item.role === grant.role && item.client === grant.client
+      && (!item.environment || (item.environment === grant.environment && item.scope === grant.scope && item.scopeValue === grant.scopeValue && item.resource === grant.resource
+        && (item.clients ?? []).join() === (grant.clients ?? []).join())));
     const baseline = allGrants(state).filter(item => item.person === grant.person && item.client === grant.client && (item.environment ?? 'production') === grant.environment);
     if (request.kind === 'activate' && (!ent || grant.duration > ent.maxHours)) return { error: 'Activation needs a matching eligibility and a duration within its limit.' };
     if (request.kind === 'breakglass' && (!baseline.some(item => state.roles[item.role]?.emergency === 'Invoke') || !request.stepup || !work[grant.resource] || work[grant.resource].client !== grant.client || !grant.duration || grant.duration > 1)) return { error: 'Emergency access needs an eligible role, a named resource, step-up, and at most one hour.' };
-    if (request.kind === 'activate' && ['identified', 'masked'].includes(state.roles[grant.role].data) && !request.stepup) return { error: 'Complete demo step-up authentication for this activation.' };
+    if (request.kind === 'activate' && (['identified', 'masked'].includes(state.roles[grant.role].data) || (g.demo && dataClassOf(state.roles[grant.role]) !== 'none')) && !request.stepup) return { error: 'Complete demo step-up authentication for this activation.' };
     const used = g.requests.filter(item => item.kind === 'activate' && item.status === 'applied' && item.grants[0].person === grant.person && item.grants[0].role === grant.role && item.applied >= g.now - policy.windowDays * day).reduce((total, item) => total + item.grants[0].duration, 0);
-    const sameClass = baseline.some(item => state.roles[item.role].data === state.roles[grant.role].data);
-    if (request.kind === 'activate' && sameClass && !rolePermissions(state, grant.role).some(isWrite) && used + grant.duration <= policy.capHours) request.automatic = 'Approved self-service policy';
+    const sameClassAndScope = baseline.some(item => state.roles[item.role].data === state.roles[grant.role].data
+      && (!g.demo || (dataClassOf(state.roles[item.role]) === dataClassOf(state.roles[grant.role]) && (item.scope ?? 'client') === grant.scope
+        && (grant.scope !== 'network' && grant.scope !== 'team' || item.scopeValue === grant.scopeValue)
+        && item.resource === grant.resource)));
+    if (request.kind === 'activate' && sameClassAndScope && !['bounded', 'platform'].includes(grant.scope) && !isSensitiveRole(state, grant.role) && !rolePermissions(state, grant.role).some(isWrite) && used + grant.duration <= policy.capHours) request.automatic = 'Approved self-service policy';
     if (request.kind === 'activate' && used + grant.duration > policy.capHours) record(state, 'Alert', 'system', 'Cumulative activation limit reached. Independent approval required.', { subject: grant.person, reason: request.reason }, false);
+    if (g.demo && request.kind === 'activate') {
+      const recent = g.requests.filter(item => item.kind === 'activate' && item.grants[0].person === grant.person
+        && item.grants[0].role === grant.role && item.submitted >= g.now - policy.windowDays * day);
+      if (recent.length === 2) record(state, 'Alert', 'system', 'Repeated activations require Privacy review.', { subject: grant.person, role: grant.role }, false);
+    }
     if (request.kind === 'breakglass') request.automatic = 'Emergency policy with independent review';
   }
   const trainingTier = request.kind === 'grant' && policy?.mode === 'training' && grant.scope === 'client'
-    && request.grants.every(item => !rolePermissions(state, item.role).some(permission => isWrite(permission) || permission.startsWith('restricted')));
+    && request.grants.every(item => !isSensitiveRole(state, item.role) && !rolePermissions(state, item.role).some(isWrite));
   if (trainingTier) {
     if (request.grants.every(item => g.identities[item.person].training[policy.training] > g.now)) request.automatic = 'Training policy';
     else request.status = 'training';
   }
+  if (g.demo && request.kind === 'grant' && policy?.mode === 'automatic' && grant.scope === 'client'
+    && request.grants.every(item => !isSensitiveRole(state, item.role) && !rolePermissions(state, item.role).some(isWrite))) request.automatic = 'Automatic approval policy';
   if (policy?.mode === 'closed' && ['grant', 'change', 'activate'].includes(request.kind)) return { error: 'This tool’s policy is set to no access.' };
   request.reviewers = request.automatic || request.status === 'training' ? [] : reviewersFor(state, request);
+  if (g.demo && !reqApproverCountIsValid(request, policy)) return { error: 'The configured approval policy needs more independent reviewers.' };
   if (request.automatic && !g.controls.signature) return { error: 'The demo signing service must be available to apply this request.' };
   g.requests.unshift(request);
   record(state, 'Requested', actor, request.label, { request: request.id, reason: request.reason, before: request.before, after: request.after ?? request.grants }, false);
@@ -331,6 +404,7 @@ export function releaseRole(state, id, actor, stage, scheduled) {
   const req = g.requests.find(item => item.id === id);
   if (!req || req.kind !== 'definition' || req.requester === actor || !req.reviewers.includes(actor)) return 'A separate role approver must publish this version.';
   if (stage === 'stage' && req.status === 'ready') {
+    req.stagedAt = g.now;
     req.status = 'staged';
     record(state, 'Staged', actor, req.label, { request: id, before: req.before, after: req.after }, false);
     return '';
@@ -358,9 +432,18 @@ function publish(state, req, actor) {
   versions.push({ ...structuredClone(next), retired: !next, version: number, signed: true, at: g.now, actor });
   req.status = 'applied';
   req.applied = g.now;
-  g.releases.unshift({ role: req.target, version: number, at: g.now, request: req.id });
+  g.releases.unshift({ role: req.target, version: number, at: g.now, request: req.id,
+    ...(g.demo ? { restoreFrom: req.restoreFrom, elapsed: g.now - (req.stagedAt ?? g.now) } : {}) });
   const changedTools = unique([req.before, next].filter(Boolean).flatMap(role => [roleTool(role), ...role.permissions.map(id => permissions[id]?.tool)].filter(Boolean)));
   propagate(state, 'revocation', `${req.target} v${number}`, changedTools);
+  if (g.demo) {
+    const affected = allGrants(state).filter(grant => {
+      let role = grant.role;
+      while (role && role !== req.target) role = state.roles[role]?.parent;
+      return role === req.target;
+    });
+    refreshInFlight(state, affected.map(grant => grant.person), req.label);
+  }
   record(state, 'Published', actor, `${req.label} · v${number}`, { request: req.id, before: req.before, after: next, attestation: 'Demo signing service' });
 }
 
@@ -376,10 +459,11 @@ export function advanceClock(state, milliseconds) {
       record(state, 'Alert', 'system', error || 'Scheduled publication blocked by the signing service.', { request: request.id }, false);
     } else publish(state, request, request.publisher);
   }
-  for (const consumer of Object.values(g.consumers)) {
+  for (const [tool, consumer] of Object.entries(g.consumers)) {
     if (consumer.state !== 'pending' || consumer.due > g.now) continue;
     consumer.state = 'current';
     consumer.applied = consumer.due;
+    if (g.demo) synchronizeDemoConsumer(state, tool);
     delete consumer.due;
   }
   for (const grant of state.grants) {
@@ -403,6 +487,15 @@ export function advanceClock(state, milliseconds) {
       record(state, 'Drift alert', 'system', `${tools[tool]} is outside the refresh bound.`, { tool }, false);
     }
   }
+  if (g.demo) {
+    const affected = state.grants.filter(grant => (grant.until > before && grant.until <= g.now)
+      || (g.identities[grant.person]?.training?.[grant.training] > before && g.identities[grant.person].training[grant.training] <= g.now));
+    if (affected.length) {
+      propagate(state, 'revocation', 'Assignment or training expired', unique(affected.map(grant => grant.tool ?? (state.roles[grant.role] ? roleTool(state.roles[grant.role]) : 'plans'))));
+      refreshInFlight(state, affected.map(grant => grant.person), 'Assignments or training expired');
+    }
+    processDemoClock(state);
+  }
   record(state, 'Clock advanced', 'system', 'Rechecked scheduled changes, expiry, reviews, and downstream updates.');
 }
 
@@ -420,6 +513,15 @@ export function identityChange(state, actor, subject, operation, tool, nextTeam 
     for (const grant of state.grants.filter(item => item.person === subject && (!item.until || item.until > g.now))) grant.until = g.now;
     g.sessions[subject] = 'Ended';
     if (g.sessionEnds) delete g.sessionEnds[subject];
+    if (g.demo) {
+      for (const capability of g.capabilities ?? []) if (capability.person === subject && capability.until > g.now) capability.until = g.now;
+      for (const rule of [...rulesOf(g, 'data-exception'), ...rulesOf(g, 'lookup-exception')]) if (rule.person === subject) rule.until = g.now;
+      for (const request of g.requests.filter(item => ['pending', 'training'].includes(item.status)
+        && (item.grants?.some(grant => grant.person === subject) || item.kind === 'capability' && item.after.person === subject))) {
+        request.status = 'denied';
+        record(state, 'Denied', 'system', request.label, { request: request.id, subject, reason: 'Identity ended before approval.' }, false);
+      }
+    }
     for (const key of Object.keys(g.assignments)) if (g.assignments[key] === subject) g.assignments[key] = '';
     propagate(state, 'revocation', `${peoplePlus[subject].name} deactivated`);
   } else if (operation === 'move') {
@@ -436,13 +538,14 @@ export function identityChange(state, actor, subject, operation, tool, nextTeam 
     if (!['edi', 'falcor'].includes(tool)) return 'Choose EDI or Falcor training.';
     identity.training[tool] = operation === 'train' ? g.now + 30 * day : g.now;
     if (operation === 'train') {
-      for (const req of g.requests.filter(r => r.kind === 'grant' && r.status === 'training' && r.grants.every(item => g.policies[item.tool].training === tool && g.identities[item.person].training[tool] > g.now))) {
-        if (!g.controls.signature || g.policies[req.grants[0].tool].mode !== 'training' || requestProblem(state, req)) continue;
+      for (const req of g.requests.filter(r => r.kind === 'grant' && r.status === 'training' && r.grants.every(item => approvalPolicy(state, item.tool, item.person).training === tool && g.identities[item.person].training[tool] > g.now))) {
+        if (!g.controls.signature || approvalPolicy(state, req.grants[0].tool, subject).mode !== 'training' || requestProblem(state, req)) continue;
         req.automatic = 'Training policy';
         applyRequest(state, req);
       }
     }
   }
+  if (g.demo && ['leave', 'move', 'lapse'].includes(operation)) refreshInFlight(state, [subject], 'Identity or training changed');
   record(state, 'Identity event', actor, `${peoplePlus[subject].name} · ${operation}`, { subject, before, after: identity });
   return '';
 }
@@ -458,7 +561,7 @@ export function recertify(state, actor, id, keep, reason) {
     return result.error ?? '';
   }
   const before = structuredClone(grant);
-  grant.reviewAt = g.now + g.policies[grant.tool].reviewDays * day;
+  grant.reviewAt = g.now + approvalPolicy(state, grant.tool, grant.person).reviewDays * day;
   record(state, 'Recertified', actor, state.roles[grant.role].name, { subject: grant.person, reason, before, after: grant });
   return '';
 }
@@ -502,30 +605,30 @@ export function checkAccess(state, { person, id, action, environment, token, mfa
   const suppress = Boolean(privacy) || resource.tool === 'falcor';
   const refuse = reason => denied(reason, { restricted: suppress && !official, client: resource.client, tool: resource.tool, surface });
   const identity = g.identities[person];
-  const acceptable = token === 'workforce' || (token === 'member' && resource.type === 'claim') || (token === 'partner' && resource.type === 'report') || (token === 'service' && resource.type === 'intake');
+  const acceptable = token === 'workforce' || (['member', 'provider'].includes(token) && resource.type === 'claim') || (token === 'partner' && resource.type === 'report') || (token === 'service' && resource.type === 'intake');
   if (!acceptable || token !== identity?.audience) return refuse('The token is for a different audience.');
-  if (!g.available || identity.status !== 'active') return refuse('The identity service cannot confirm an active account.');
+  if (!g.available || identity.status !== 'active' || identity.securityHold) return refuse('The identity service cannot confirm an active account.');
   if (!official && ['Timed out', 'Refresh required'].includes(g.sessions?.[person])) return refuse('Refresh this demo SSO session before continuing.');
   if (!mfa || !purpose) return refuse('Complete authentication and select a purpose of use.');
   if (suspicious) return refuse('A security hold was placed on this simulated session.');
   if (!environments[environment]) return refuse('The environment is unknown.');
   const consumer = g.consumers[resource.tool];
-  const policy = g.policies[resource.tool];
+  const policy = approvalPolicy(state, resource.tool, person);
   if (policy.mode === 'closed') return refuse('Policy disables access to this tool.');
   if (consumer && (consumer.state === 'paused' || consumer.state === 'drift' || consumer.state === 'pending') && g.now - consumer.applied > policy.staleMinutes * 60_000) return refuse('The tool cannot confirm current entitlements.');
   if (!g.controls.database) return refuse('The database privilege check failed.');
   if (resource.type === 'intake') {
     const capability = g.capabilities?.find(item => item.person === person && item.id === resourceId && item.environment === environment && item.action === action && item.until > g.now);
-    if (token !== 'service' || !capability || identity.rotates <= g.now) return refuse('A valid, scoped service capability is required.');
+    if (token !== 'service' || !capability || identity.rotates <= g.now || (capability.owner && capability.owner !== identity.owner)) return refuse('A valid, scoped service capability is required.');
     return { outcome: 'Allow', reason: 'The approved capability matches this action and resource.', roles: ['feed-service'], versions: [], client: resource.client, tool: resource.tool, fields: ['intake status'], surface };
   }
   if (token === 'service') return refuse('Service identities require a scoped capability.');
   if (token === 'partner' && !g.relationships[person]?.includes(resource.client)) return refuse('A current client representation is required.');
-  if (token === 'member' && (action !== 'read' || !g.relationships[person]?.includes(resource.member))) return refuse('A recorded relationship to this member is required.');
+  if (['member', 'provider'].includes(token) && (action !== 'read' || !g.relationships[person]?.includes(resource.member))) return refuse('A recorded relationship to this member is required.');
   if (token === 'workforce' && g.relationships[person]?.includes(resource.member ?? '')) return refuse('Workforce access to your own or a related record is restricted.');
   let permission = resource[action];
   if (token === 'partner' && action === 'read') permission = 'broker-read';
-  if (token === 'member' && action === 'read') permission = 'own-claim';
+  if (['member', 'provider'].includes(token) && action === 'read') permission = 'own-claim';
   if (!permission) return refuse('This action is outside the resource’s permitted operations.');
   const priorDuty = g.claimActions?.[`${environment}:${resourceId}:${person}`];
   if ((priorDuty === 'edit' && action === 'pay') || (priorDuty === 'pay' && action === 'edit')) return refuse('Claim adjudication and payment release require separate people for this claim.');
@@ -537,16 +640,24 @@ export function checkAccess(state, { person, id, action, environment, token, mfa
   const emergency = qualified.some(grant => grant.source === 'Emergency' && grant.resource === resourceId);
   const sample = qualified.some(grant => grant.scope === 'sample' && grant.resource === resourceId);
   if (resource.queue && token === 'workforce' && g.assignments[resourceId] !== person && !emergency && !sample) return refuse('The work item is assigned to someone else.');
-  const privacyGrant = matching.some(grant => state.roles[grant.role].signed && rolePermissions(state, grant.role).includes(`restricted-${privacy}`));
-  if (privacy === 'vip' && !privacyGrant) return refuse('The approved VIP group is required.');
-  if (privacy === 'risk' && !privacyGrant && action !== 'read') return refuse('The approved high-risk group is required.');
-  const contextualMask = environment !== 'production' && resource.data !== 'none';
-  const masked = contextualMask || (privacy === 'risk' && !privacyGrant) || (!emergency && resource.data !== 'none' && qualified.every(grant => state.roles[grant.role].data !== 'identified'));
+  const groups = rulesOf(g, 'group');
+  const group = groups.find(item => item.key === privacy);
+  const subgroup = groups.filter(item => item.parent === privacy && item.client === resource.client);
+  const privacyRoles = privacy ? matching.filter(grant => state.roles[grant.role].signed
+    && (grant.role === group?.role || subgroup.some(item => item.role === grant.role)
+      || (!group && rolePermissions(state, grant.role).includes(`restricted-${privacy}`)))).map(grant => grant.role) : [];
+  const privacyGrant = privacyRoles.length > 0;
+  const omit = group?.missing === 'mask' || (!group && privacy === 'risk');
+  if (privacy && !privacyGrant && (!omit || action !== 'read')) return refuse('The approved sensitive-access group is required.');
+  const exception = action === 'read' && activeException(g, 'data-exception', person, resourceId + '/' + environment);
+  const contextualMask = environment !== 'production' && resource.data !== 'none' && !exception;
+  const masked = contextualMask || (privacy && !privacyGrant && omit) || (!emergency && resource.data !== 'none' && qualified.every(grant => state.roles[grant.role].data !== 'identified'));
+  if (g.demo && consumer?.pattern !== 'Live decision' && !official && ['pending', 'paused', 'drift'].includes(consumer?.state) && !consumer.visible?.some(item => qualified.some(grant => grant.id === item.id && item.actions?.includes(permission)))) return refuse('The grant is waiting for the tool to refresh.');
   if (masked && action === 'edit') return refuse('This context permits only masked reads.');
   return {
     outcome: masked ? 'Mask' : 'Allow', reason: masked ? 'The policy permits a minimum-necessary view with identity fields hidden.' : 'Identity, role, scope, and work context match.',
     roles: unique(qualified.map(grant => grant.role)), versions: unique(qualified.map(grant => `${grant.role} v${version(state, grant.role)}`)),
-    client: resource.client, tool: resource.tool, surface, fields: masked ? ['status', 'category', 'anonymized label'] : resource.type === 'member' ? ['synthetic record ID', 'status'] : ['status', 'work item ID'],
+    client: resource.client, tool: resource.tool, surface, privacyRoles, fields: masked ? ['status', 'category', 'anonymized label'] : resource.type === 'member' ? ['synthetic record ID', 'status'] : ['status', 'work item ID'],
   };
 }
 
@@ -562,10 +673,15 @@ export function logDecision(state, input, result, { hash, lookedUp = false, open
     g.sessions[subject] = 'Active';
     (g.sessionEnds ??= {})[subject] ??= g.now + 8 * hours;
   }
-  const data = { subject, resource: work[input.id] ? input.id : '', tool: result.tool, client: result.client, outcome: result.outcome, reason: result.reason,
-    versions: result.versions ?? [], fields: result.fields ?? [], hash, resultCount: result.outcome === 'Deny' ? 0 : 1, duration, before, after, reach: input.reach };
+  const row = work[input.id];
+  const source = row?.source ? work[row.source] : row;
+  const classification = g.privacy[row?.source ?? input.id] || g.privacy[source?.member];
+  const data = { subject, classification, privacyRoles: result.privacyRoles ?? [], resource: work[input.id] ? input.id : '', tool: result.tool, client: result.client, outcome: result.outcome, reason: result.reason,
+    versions: result.versions ?? (g.demo && source ? allGrants(state)
+      .filter(grant => grant.person === subject && scopeMatches(grant, source, row.source ?? input.id, input.environment, g.identities[subject]))
+      .map(grant => `${grant.role} v${version(state, grant.role)}`) : []), fields: result.fields ?? [], hash, resultCount: result.outcome === 'Deny' ? 0 : 1, duration, before, after, reach: input.reach };
   record(state, type, subject, `${result.outcome} · ${input.surface ?? 'API'}`, data, false);
-  if (input.suspicious) record(state, 'Alert', 'system', 'An unusual sign-in location triggered a security hold.', { subject, tool: result.tool }, false);
+  if (input.suspicious && !input.compromised) record(state, 'Alert', 'system', 'An unusual sign-in location triggered a security hold.', { subject, tool: result.tool }, false);
   const recent = g.events.filter(event => event.subject === subject && event.outcome === 'Deny' && event.at >= g.now - hours);
   if (recent.length && recent.length % 3 === 0) record(state, 'Alert', 'system', 'Repeated denied requests require Privacy review.', { subject, tool: result.tool }, false);
 }
@@ -576,7 +692,7 @@ export function lookup(state, input, hash) {
   const exact = /^DEMO-\d{3}$/.test(input.id);
   let result;
   if (!exact) result = denied('Submit a complete synthetic member identifier.', { tool: 'falcor' });
-  else if (recent.length >= g.policies.falcor.lookupLimit) {
+  else if (recent.length >= (activeException(g, 'lookup-exception', input.person, 'falcor')?.limit ?? approvalPolicy(state, 'falcor', input.person).lookupLimit)) {
     result = denied('Lookup limit reached. Wait for the window to reset or use governed reporting.', { tool: 'falcor' });
     record(state, 'Alert', 'system', 'Falcor lookup volume threshold reached.', { subject: input.person }, false);
   } else if (work[input.id]?.type !== 'member') result = denied('No matching authorized record.', { restricted: true, tool: 'falcor' });
@@ -594,14 +710,14 @@ export function replay(state, at, input) {
     const result = checkAccess(past, { ...input, person, token: audience(person, past), mfa: true, purpose: 'Retrospective review', official: true });
     return result.outcome === 'Deny' ? [] : [{ person, ...result }];
   });
-  const did = g.events.filter(event => ['Record opened', 'Record edited', 'Payment released'].includes(event.type) && event.resource === input.id && event.at <= at && event.at >= at - day && event.outcome !== 'Deny');
+  const did = g.events.filter(event => ['Record opened', 'Record edited', 'Payment released'].includes(event.type) && event.resource === input.id && event.at <= at && event.at >= (input.from ?? at - day) && event.outcome !== 'Deny');
   return { could, did };
 }
 
 export function completeBootstrap(state, actor, environment, person, reason) {
   const g = state.governance;
-  const grant = allGrants(state).find(item => item.role === 'fresh-admin' && item.person === 'bootstrapOperator' && item.environment === environment);
-  if (!grant || g.bootstrap[environment] || actor !== 'security' || !g.controls.signature) return 'An approved bootstrap activation must be open in this environment.';
+  const grant = allGrants(state).find(item => item.role === 'fresh-admin' && item.requester === actor && item.environment === environment);
+  if (!grant || g.bootstrap[environment] || !bootstrapNominees(g, environment).includes(actor) || !g.controls.signature) return 'An approved bootstrap activation must be open in this environment.';
   if (!reason.trim() || !g.identities[person] || g.identities[person].status !== 'active') return 'Choose an active first administrator and enter a reason.';
   const first = { id: crypto.randomUUID(), person, role: 'access-manager', client: grant.client, scope: 'platform', tool: 'plans', environment, from: g.now, source: 'Bootstrap assignment', requester: actor, approvers: grant.approvers, request: grant.request, reviewAt: g.now + 90 * day };
   state.grants.push(first);
@@ -611,13 +727,150 @@ export function completeBootstrap(state, actor, environment, person, reason) {
   return '';
 }
 
-export function checkReportReach(state, person, actor) {
+export function checkReportReach(state, person, actor, tool = 'reporting') {
   if (!['privacy', 'security'].includes(actor)) return { error: 'An auditor must run the reach check.' };
-  const grants = allGrants(state).filter(item => item.person === person && item.scope === 'bounded');
-  const reach = unique(grants.flatMap(item => item.clients));
-  if (!reach.length) return { error: 'Choose a person with bounded cross-client reporting access.' };
-  const matches = Object.entries(work).filter(([, item]) => item.type === 'report' && reach.includes(item.client));
-  const count = matches.filter(([id]) => checkAccess(state, { person, id, action: 'read', environment: 'production', token: 'workforce', mfa: true, purpose: 'Reporting review' }).outcome !== 'Deny').length;
-  record(state, 'Cross-client read', actor, `${count} allowed report results`, { subject: person, reach, resultCount: count, tool: 'reporting' }, false);
+  const g = state.governance;
+  if (!Object.hasOwn(tools, tool) || !g.identities[person]) return { error: 'Choose a known tool and identity.' };
+  const grants = allGrants(state).filter(item => item.person === person && (g.demo ? ['bounded', 'platform'].includes(item.scope) && item.tool === tool : item.scope === 'bounded'));
+  const reach = unique(grants.flatMap(item => item.scope === 'platform' ? Object.keys(clients) : item.clients ?? []));
+  if (!reach.length) return { error: 'Choose a person with governed cross-client access for this tool.' };
+  const results = reach.map(client => {
+    const candidates = Object.entries(work).filter(([, item]) => item.client === client && item.tool === tool && !item.source);
+    const count = candidates.filter(([id]) => checkAccess(state, { person, id, action: 'read', environment: 'production', token: 'workforce', mfa: true, purpose: 'Reporting review' }).outcome !== 'Deny').length;
+    return { client, candidates: candidates.length, count };
+  });
+  const count = results.reduce((total, item) => total + item.count, 0);
+  record(state, 'Cross-client read', actor, `${count} allowed ${tool === 'reporting' ? 'report ' : ''}results`, { subject: person, reach, resultCount: count, tool, after: results }, false);
   return { message: `Audited ${reach.length} clients and ${count} allowed results.` };
+}
+
+function reqApproverCountIsValid(request, policy) {
+  return request.status === 'training' || Boolean(request.automatic)
+    || request.reviewers.length >= Math.max(1, policy?.reviewerCount ?? 1);
+}
+
+export function bootstrapNominees(g, environment) {
+  return rulesOf(g, 'nominee').filter(rule => rule.environment === environment).at(-1)?.actors ?? ['security'];
+}
+
+function refreshInFlight(state, subjects, reason) {
+  const g = state.governance;
+  for (const person of unique(subjects)) {
+    if (g.sessions[person] === 'Active') g.sessions[person] = 'Refresh required';
+    for (const [id, assignee] of Object.entries(g.assignments)) {
+      if (assignee !== person) continue;
+      const item = work[id];
+      if (demoSubjects(state, item.tool, { ...item, id, network: item.network ?? defaultNetwork[item.client] }, 'production').includes(person)) continue;
+      g.assignments[id] = '';
+      record(state, 'Queue access withdrawn', 'system', item.label, { subject: person, resource: id, before: assignee, after: '', reason }, false);
+    }
+  }
+}
+
+export function synchronizeDemoConsumer(state, tool) {
+  const consumer = state.governance.consumers[tool];
+  consumer.observed = consumer.expected;
+  consumer.visible = demoEntitlements(state, tool);
+  consumer.lastReconciled = state.governance.now;
+  delete consumer.revocationQueued;
+}
+
+function processDemoClock(state) {
+  const g = state.governance;
+  for (const request of g.requests.filter(item => item.reviewDue <= g.now && !item.reviewed && !item.overdue)) {
+    request.overdue = true;
+    record(state, 'Alert', 'system', 'Independent emergency review is overdue.', { request: request.id, subject: request.grants[0].person }, false);
+  }
+  if (g.now >= g.demo.reconciliationAt) {
+    g.demo.reconciliationAt = g.now + 10 * 60_000;
+    for (const [tool, consumer] of Object.entries(g.consumers)) {
+      consumer.lastReconciled = g.now;
+      const mismatch = consumer.observed !== consumer.expected || consumer.state === 'drift'
+        || JSON.stringify(consumer.visible) !== JSON.stringify(demoEntitlements(state, tool));
+      if (mismatch && consumer.state !== 'pending' && !consumer.mismatchRecorded) {
+        consumer.mismatchRecorded = true;
+        record(state, 'Reconciliation mismatch', 'system', `${tools[tool]} has not applied the expected access revision.`, { tool, before: consumer.observed, after: consumer.expected }, false);
+      }
+    }
+  }
+  for (const entry of g.demo.identityInbox.filter(item => !item.processed && item.due <= g.now)) {
+    const error = identityChange(state, 'identity', entry.person, entry.operation, '', entry.team);
+    entry.processed = g.now;
+    entry.result = error || 'Applied';
+    record(state, 'Identity feed processed', 'system', `${entry.source} · ${peoplePlus[entry.person].name} · ${entry.result}`, { subject: entry.person, after: entry }, false);
+  }
+}
+
+export function queueDemoIdentity(state, actor, { person, operation, team, groups }) {
+  const g = state.governance;
+  if (!g.demo || !['identity', 'security'].includes(actor)) return 'Use an identity administrator.';
+  if (!g.identities[person] || !['join', 'move', 'leave'].includes(operation) || (operation === 'move' && !teams.includes(team))) return 'Choose a valid lifecycle event.';
+  if (g.demo.identityInbox.some(item => item.person === person && !item.processed)) return 'An identity event for this person is already queued.';
+  const event = { person, operation, team, groups: groups?.slice(0, 140), source: 'Mock HR and Okta', due: g.now + 60_000 };
+  g.demo.identityInbox.push(event);
+  record(state, 'Identity event queued', actor, peoplePlus[person].name, { subject: person, after: event }, false);
+  return '';
+}
+
+export function proposeDemoControl(state, actor, kind, data) {
+  const g = state.governance;
+  if (!g.demo || !Object.hasOwn(controlNames, kind) || !['admin', 'security'].includes(actor)) return { error: 'Use an administrator or Security official.' };
+  const after = { kind };
+  let key;
+  if (kind === 'authority') {
+    if (!['edi', 'claims'].includes(data.actor) || !state.roles[data.role] || !clients[data.client]) return { error: 'Choose a lead, a role, and a client.' };
+    Object.assign(after, { actor: data.actor, role: data.role, client: data.client, enabled: data.setting === 'enabled' });
+    key = [data.actor, data.role, data.client].join('/');
+  } else if (kind === 'team-policy') {
+    const reviewers = String(data.reviewers ?? '').split(',').filter(id => reviewerIds.includes(id));
+    const reviewerCount = Number(data.count);
+    if (!tools[data.tool] || !teams.includes(data.team) || !['manual', 'automatic', 'training', 'closed'].includes(data.mode)
+      || !Number.isInteger(reviewerCount) || reviewerCount < 1 || reviewerCount > reviewers.length || (data.mode === 'training' && !['edi', 'falcor'].includes(data.training))) return { error: 'Choose a valid team, tool, mode, reviewer pool, and approval count.' };
+    Object.assign(after, { tool: data.tool, team: data.team, mode: data.mode, training: data.training, reviewers, reviewerCount,
+      maxHours: Number(data.maxHours), reviewDays: Number(data.reviewDays), allowStanding: data.allowStanding === 'on' });
+    if (![after.maxHours, after.reviewDays].every(n => Number.isInteger(n) && n >= 1)) return { error: 'Duration and review days must be positive.' };
+    key = data.tool + '/' + data.team;
+  } else if (kind === 'data-exception' || kind === 'lookup-exception') {
+    const minutes = Number(data.minutes);
+    if (!g.identities[data.person] || !Number.isInteger(minutes) || minutes < 1 || minutes > 60) return { error: 'Choose a named identity and a window of at most 60 minutes.' };
+    Object.assign(after, { person: data.person, minutes });
+    if (kind === 'data-exception') {
+      if (!work[data.resource] || !environments[data.environment] || data.environment === 'production') return { error: 'Choose a synthetic record in a non-production environment.' };
+      Object.assign(after, { resource: work[data.resource].source ?? data.resource, environment: data.environment });
+      key = [data.person, after.resource, data.environment].join('/');
+    } else {
+      const limit = Number(data.limit);
+      if (!Number.isInteger(limit) || limit < 4 || limit > 12) return { error: 'Choose a limit from 4 to 12 exact lookups.' };
+      Object.assign(after, { tool: 'falcor', limit });
+      key = data.person + '/falcor';
+    }
+  } else if (kind === 'group') {
+    const label = data.label?.trim();
+    key = label?.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    if (!key || ['vip', 'risk'].includes(key) || !state.roles[data.role] || ['vip-reviewer', 'risk-reviewer'].includes(data.role) || (rulesOf(g, 'group').some(rule => rule.role === data.role && rule.key !== key)) || !rolePermissions(state, data.role).includes('member-lookup')) return { error: 'Choose a group name and a dedicated published member-lookup role.' };
+    if (data.parent && (!clients[data.client] || !['vip', 'risk', ...rulesOf(g, 'group').filter(rule => !rule.parent).map(rule => rule.key)].includes(data.parent) || data.parent === key)) return { error: 'Choose an existing parent classification and one client for the subgroup.' };
+    Object.assign(after, { key, label, role: data.role, parent: data.parent || '', client: data.parent ? data.client : '', missing: data.missing === 'mask' ? 'mask' : 'deny' });
+  } else if (kind === 'nominee') {
+    if (!environments[data.environment] || g.bootstrap[data.environment] || !['security', 'identity', 'both'].includes(data.nominee)) return { error: 'Choose a fresh environment and a bootstrap nominee.' };
+    Object.assign(after, { environment: data.environment, actors: data.nominee === 'both' ? ['security', 'identity'] : [data.nominee] });
+    key = data.environment;
+  } else if (kind === 'ownership') {
+    if (g.identities[data.person]?.audience !== 'service' || !['admin', 'edi', 'claims', 'security'].includes(data.owner)) return { error: 'Choose a service identity and its accountable owner.' };
+    Object.assign(after, { person: data.person, owner: data.owner });
+    key = data.person;
+  }
+  const target = kind + '/' + key;
+  return submitRequest(state, { kind: 'demo-control', target, before: g.demo.rules[target] ?? null, after, reason: data.reason, label: controlNames[kind] }, actor);
+}
+
+export function narrowCapability(state, actor, id, minutes, reason) {
+  const g = state.governance;
+  const grant = g.capabilities?.find(item => item.idKey === id);
+  const until = g.now + minutes * 60_000;
+  if (!g.demo || !['security', 'admin'].includes(actor) || !grant || grant.until <= g.now) return 'Choose an active capability as an administrator.';
+  if (!Number.isInteger(minutes) || minutes < 1 || until >= grant.until || !reason?.trim()) return 'Enter a shorter duration and reason.';
+  const before = { ...grant };
+  grant.until = until;
+  record(state, 'Capability narrowed', actor, peoplePlus[grant.person].name, { request: grant.request, subject: grant.person, reason, before, after: grant });
+  return '';
 }

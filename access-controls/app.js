@@ -202,6 +202,7 @@ startAccessWorkspace({
   onActorChange,
   canRunAction,
   scopeProfilesByClient: true,
+  advancedGovernance: true,
   canSimulateAccess: actor => actor === 'security',
   renderWorkspace: workspace,
   renderGuided: landingPage,

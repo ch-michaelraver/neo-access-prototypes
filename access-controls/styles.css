@@ -205,3 +205,9 @@ body.workforce.rail-collapsed { --rail-width: 72px; }
   .workforce .row-link { flex-wrap: wrap; }
   .workforce .row-text { overflow-wrap: anywhere; }
 }
+
+.assignment-evidence { margin-top: 6px; }
+.assignment-evidence summary { color: var(--teal); font-size: 12px; font-weight: 600; cursor: pointer; }
+.assignment-evidence .summary { margin-top: 4px; }
+.assignment-evidence .summary > div { grid-template-columns: 100px minmax(0, 1fr); padding: 5px 0; }
+.assignment-evidence .text-link { display: inline-block; margin-top: 6px; }
