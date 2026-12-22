@@ -3,8 +3,9 @@ import { clients, allGrants, effectivePermissions, permissions } from './model.j
 import {
   actors, peoplePlus, tools, environments, networks, defaultNetwork, scopeTypes, work, templates, roleTool, hours, day, record,
   submitRequest, decideRequest, releaseRole, advanceClock, identityChange, recertify, changeAssignment, completeBootstrap, checkReportReach,
-  checkAccess, accessText, logDecision, lookup, replay, breakGlassUsage, proposeDemoControl, queueDemoIdentity, narrowCapability, synchronizeDemoConsumer, bootstrapNominees, queueAssignments, requestEnvironment, requestInEnvironment, grantsInEnvironment, eventsInEnvironment,
+  checkAccess, accessText, logDecision, lookup, replay, breakGlassUsage, proposeDemoControl, queueDemoIdentity, narrowCapability, synchronizeDemoConsumer, bootstrapNominees, queueAssignments, requestEnvironment, requestInEnvironment, grantsInEnvironment, eventsInEnvironment, closeInvestigation, restrictionPreview, submitWorkRequest, updateApprover, workDecision,
 } from './governance.js';
+import { accessTier, classEditors, classRequestVisible, classRoleVisible, coverageTargets, coveringTeams, maySeeClass, operatorWork, partnerContracts, reviewerAvailable, teamTrends, tiers } from './operator-access.js';
 
 const areas = { policies: 'Policies', identities: 'Identities', work: 'Work queues', releases: 'Publishing & tools', privacy: 'Privacy', audit: 'Audit', controls: 'Enforcement' };
 const statuses = { pending: 'Awaiting approval', training: 'Awaiting training', ready: 'Approved for staging', staged: 'Staged', scheduled: 'Scheduled', applied: 'Applied', denied: 'Denied' };
@@ -22,7 +23,8 @@ const visibleTools = g => g.demo?.phiLookup ? tools : standardTools;
 const rolesText = (state, ids) => ids.map(id => state.roles[id]?.name ?? id).join(', ');
 const identityNames = g => Object.fromEntries(Object.keys(g.identities).map(id => [id, names[id]]));
 const privacyOptions = { '': 'Standard', vip: 'VIP', risk: 'High-risk' };
-const groupOptions = g => ({ ...privacyOptions, ...Object.fromEntries(rulesOf(g, 'group').filter(rule => !rule.parent).map(rule => [rule.key, rule.label])) });
+const groupOptions = (g, actor) => ({ ...(g.operator ? { '': 'Standard' } : privacyOptions), ...Object.fromEntries(rulesOf(g, 'group')
+  .filter(rule => !rule.parent && (!actor || maySeeClass(rule, actor))).map(rule => [rule.key, rule.label])) });
 const badge = (text, className = '') => `<span class="gov-badge ${className}">${escape(text)}</span>`;
 const primary = (label, value = '', type = 'submit') => `<button type="${type}" class="button primary"${value ? ` name="decision" value="${escape(value)}"` : ''}>${escape(label)}</button>`;
 const form = (action, content, actions, id = '') => `<form data-govern="${action}"${id ? ` data-id="${escape(id)}"` : ''}><div class="gov-fields">${content}</div>${actions ? `<div class="gov-actions">${actions}</div>` : ''}</form>`;
@@ -60,7 +62,7 @@ export function availableRequestTypes(state, actor, environment) {
   const g = state.governance;
   const person = actors[actor].person;
   const workforce = person && g.identities[person]?.status === 'active';
-  const grantor = ['admin', 'security', 'edi', 'claims'].includes(actor);
+  const grantor = ['admin', 'security', 'edi', 'claims'].includes(actor) || rulesOf(g, 'group').some(rule => rule.status !== 'retired' && rule.grantors?.includes(actor));
   const grants = grantsInEnvironment(state, environment);
   const emergency = (actor === 'admin' || workforce) && grants.some(grant =>
     (!person || grant.person === person) && state.roles[grant.role]?.emergency === 'Invoke');
@@ -76,7 +78,7 @@ export function availableRequestTypes(state, actor, environment) {
 }
 
 export function actorBar(actor, g, environment) {
-  return `<section class="gov-toolbar" aria-label="Prototype controls">${form('actor', select('actor', 'Act as', Object.fromEntries(Object.entries(actors).map(([id, entry]) => [id, `${entry.name} · ${entry.duty}`])), actor), '')}
+  return `<section class="gov-toolbar" aria-label="Prototype controls">${form('actor', select('actor', 'Act as', Object.fromEntries(Object.entries(actors).filter(([, entry]) => !entry.operator || g.operator).map(([id, entry]) => [id, `${entry.name} · ${entry.duty}`])), actor), '')}
     ${environment ? form('environment', select('environment', 'Demo environment', environments, environment), '') : ''}
     <div><strong>Demo time</strong> <time datetime="${new Date(g.now).toISOString()}">${date(g.now)}</time></div>${form('clock', '', '<button type="submit" name="decision" value="10m" class="button">+10 min</button><button type="submit" name="decision" value="1d" class="button">+1 day</button><button type="submit" name="decision" value="30d" class="button">+30 days</button>')}</section>`;
 }
@@ -84,7 +86,7 @@ export function actorBar(actor, g, environment) {
 export function roleMetadata(config, roles, current, advanced) {
   return details('Scope, data, and emergency access', `<div class="gov-fields">${select('roleTool', 'Tool', advanced ? tools : standardTools, config.tool ?? 'plans')}
     ${select('roleData', 'Default data access', { none: 'Configuration or de-identified', masked: 'Masked member data', identified: 'Identified member data' }, config.data ?? 'none')}
-    ${advanced ? select('roleClass', 'Data classification', { none: 'Configuration or de-identified', pii: 'Personal information', phi: 'Protected health information' }, config.dataClass ?? (config.data && config.data !== 'none' ? 'phi' : 'none')) : ''}
+    ${advanced ? select('roleClass', 'Data classification', tiers, accessTier(config)) : ''}
     ${select('roleParent', 'Specializes', { '': 'No parent', ...display(Object.fromEntries(Object.entries(roles).filter(([id]) => id !== current))) }, config.parent ?? '', false)}
     ${select('roleEmergency', 'Break-glass authority', { None: 'May not invoke', Invoke: 'May invoke', Assigned: 'By assignment', Reviews: 'Reviews only' }, config.emergency ?? 'None')}
     <fieldset class="gov-options"><legend>Assignable scopes</legend>${Object.entries(scopeTypes).map(([id, label]) => checkbox(`scope-${id}`, label, (config.scopes ?? ['client', 'tool']).includes(id))).join('')}</fieldset>
@@ -94,8 +96,8 @@ export function roleMetadata(config, roles, current, advanced) {
 export function roleMetadataSummary(role, id, advanced) {
   return detailsList([
     ['Role identifier', role.code || id], ['Catalog version', `v${role.version ?? 1}${role.signed ? ' · Demo signature verified' : ''}`],
-    ['Tool', tools[roleTool(role)]], ['Data exposure', { none: 'Configuration or de-identified', masked: 'Masked', identified: 'Identified member data' }[role.data ?? 'none']],
-    ...(advanced ? [['Data classification', { phi: 'Protected health information', pii: 'Personal information', none: 'Configuration or de-identified' }[role.dataClass ?? (role.data && role.data !== 'none' ? 'phi' : 'none')]],
+    ['Tool', tools[roleTool(role)]], ['Data exposure', ['status', 'plan', 'diagnostic'].includes(role.dataClass) ? tiers[role.dataClass] : { none: 'Configuration or de-identified', masked: 'Masked', identified: 'Identified member data' }[role.data ?? 'none']],
+    ...(advanced ? [['Data classification', tiers[accessTier(role)]],
       ['Default scope', scopeTypes[(role.scopes ?? ['client'])[0]]]] : []),
     ['Assignable scopes', (role.scopes ?? ['client', 'tool']).map(id => scopeTypes[id]).join(', ')], ['Break-glass authority', role.emergency ?? 'May not invoke'],
   ]);
@@ -105,11 +107,14 @@ function requestForm(state, actor, kind, activeEnvironment) {
   const g = state.governance;
   const person = actors[actor].person;
   const known = identityNames(g);
-  const roleEntries = Object.entries(state.roles).filter(([id, role]) => id !== 'fresh-admin' && !role.permissions.includes('feed-write'));
+  const groupRules = rulesOf(g, 'group');
+  const roleEntries = Object.entries(state.roles).filter(([id, role]) => id !== 'fresh-admin' && !role.permissions.includes('feed-write') && !role.operatorFlow
+    && !groupRules.some(rule => rule.role === id && (!maySeeClass(rule, actor) || rule.status === 'retired'))
+    && (!g.operator || actor !== 'privacy' || groupRules.some(rule => rule.role === id && rule.grantors?.includes(actor))));
   const roleName = display(Object.fromEntries(roleEntries));
   const scopedFields = `
     ${select('client', 'Client', clientNames, 'redwood')}
-    ${select('scope', 'Scope type', scopeTypes, 'client')}
+    ${select('scope', 'Scope type', Object.fromEntries(Object.entries(scopeTypes).filter(([id]) => g.operator || id !== 'client-assignment')), 'client')}
     <div data-scope-field="network" hidden>${select('network', 'Network', { '': 'Use the client’s default network', ...display(networks) }, '', false)}</div>
     <div data-scope-field="team" hidden>${select('team', 'Team', { '': 'Use the recipient’s team', Operations: 'Operations', 'Benefits Support': 'Benefits Support' }, '', false)}</div>
     <div data-scope-field="sample" hidden>${select('resource', 'Examination sample', { '': 'Select a sample', ...display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.sample))) }, '', false)}</div>
@@ -122,21 +127,22 @@ function requestForm(state, actor, kind, activeEnvironment) {
   if (kind === 'bootstrap') return form(kind, `${environment}${number('duration', 'Recovery window (hours)', 1, 1, 2)}${stepup}${why}`, primary('Request bootstrap activation'));
   if (kind === 'activate') {
     const items = eligibleActivations(state, actor, activeEnvironment);
-    return items.length ? form(kind, `${select('eligibility', 'Dormant eligibility', Object.fromEntries(items.map(item => [item.index, `${names[item.person]} · ${state.roles[item.role]?.name ?? item.role} · ${clientNames[item.client]} · up to ${duration(item.maxHours)}`])))}${environment}${number('duration', 'Hours of access', 4, 1, 24)}${stepup}${why}`, primary('Request activation')) : '<p class="empty">There is no eligible access to activate.</p>';
+    return items.length ? form(kind, `${select('eligibility', 'Dormant eligibility', Object.fromEntries(items.map(item => [item.index, `${names[item.person]} · ${state.roles[item.role]?.name ?? item.role} · ${clientNames[item.client]} · up to ${duration(item.maxHours)}`])))}${environment}${number('duration', 'Hours of access', 4, 1, Math.max(24, ...items.map(item => item.maxHours)))}${stepup}${why}`, primary('Request activation')) : '<p class="empty">There is no eligible access to activate.</p>';
   }
-  if (kind === 'breakglass') return form(kind, `${select('person', 'Person invoking access', person ? { [person]: names[person] } : known)}${select('resource', 'Exact work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.data !== 'none' && !item.source))))}${environment}${stepup}${why}`, primary('Invoke one-hour exception'));
+  if (kind === 'breakglass') return form(kind, `${select('person', 'Person invoking access', person ? { [person]: names[person] } : known)}${select('resource', 'Exact work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.data !== 'none' && !item.source && (!item.operator || g.operator)))))}${environment}${stepup}${why}`, primary('Invoke one-hour exception'));
   return form(kind, `${select('person', 'Person', person ? { [person]: names[person] } : known)}${select('role', 'Role', roleName, 'edi-analyst')}${environment}${scopedFields}
-    ${kind === 'eligibility' ? number('duration', 'Maximum hours per activation', 8, 1, 24) : `${input('start', 'Start (optional)', '', 'type="datetime-local"')}${number('duration', 'Hours of access (0 for standing)', 24, 0, 2160)}`}${why}`, primary(kind === 'eligibility' ? 'Request eligibility' : 'Submit access request'));
+    ${kind === 'eligibility' ? number('duration', 'Maximum hours per activation', 8, 1, g.operator ? 336 : 24) : `${input('start', 'Start (optional)', '', 'type="datetime-local"')}${number('duration', 'Hours of access (0 for standing)', 24, 0, 2160)}`}${why}`, primary(kind === 'eligibility' ? 'Request eligibility' : 'Submit access request'));
 }
 
 export function requestsScreen(state, actor, route, id, environment) {
   const g = state.governance;
   const kinds = availableRequestTypes(state, actor, environment);
   const request = g.requests.find(r => r.id === id);
+  if (request && !classRequestVisible(g, request, actor)) return heading('Access request unavailable', 'You cannot view this request.');
   if (request && !requestInEnvironment(request, environment)) return `${heading('Access requests', 'This request belongs to another environment.')}${link(route('requests'), 'Back to review inbox')}`;
   if (request && (!actors[actor].person || request.requester === actor)) return requestDetail(state, actor, route, request, environment);
   const selected = Object.hasOwn(kinds, id) ? id : Object.keys(kinds)[0];
-  const visible = g.requests.filter(req => requestInEnvironment(req, environment) && (!actors[actor].person || req.requester === actor));
+  const visible = g.requests.filter(req => classRequestVisible(g, req, actor) && requestInEnvironment(req, environment) && (!actors[actor].person || req.requester === actor));
   if (request && actors[actor].person && request.requester !== actor) return heading('Access requests', 'You can view your own requests.');
   const cards = visible.length ? list(visible.map(req => `<div><a href="${route('requests', req.id)}">${escape(req.label)}</a><small>${escape(actorName(req.requester))} · ${date(req.submitted)}</small></div>${badge(statuses[req.status] ?? req.status, req.status)}`)) : '<p class="empty">Submitted changes appear here.</p>';
   return `${heading('Access requests', 'Request access, review assignments, or approve a role change.')}
@@ -147,7 +153,10 @@ function requestDetail(state, actor, route, req, environment) {
   const g = state.governance;
   const eligible = req.status === 'pending' && req.reviewers.includes(actor) && actor !== req.requester && !req.ballots.some(item => item.actor === actor);
   const publish = req.kind === 'definition' && ['ready', 'staged'].includes(req.status) && req.reviewers.includes(actor) && actor !== req.requester;
-  const grants = (req.grants ?? []).map(grant => `${names[grant.person]} · ${state.roles[grant.role]?.name ?? grant.role} · ${scopeTypes[grant.scope]} ${grant.scope === 'bounded' ? (grant.clients ?? []).map(id => clientNames[id]).join(', ') : clientNames[grant.client] ?? ''} · ${environments[grant.environment]} · ${duration(grant.duration)}`);
+  const requester = g.operator?.approvers[req.requester] ?? g.identities[actors[req.requester]?.person];
+  const roster = g.operator?.coverage[req.coverage];
+  const preview = req.after?.kind === 'restriction' && restrictionPreview(state, req.after);
+  const grants = (req.grants ?? []).map(grant => `${names[grant.person]} · ${state.roles[grant.role]?.name ?? grant.role} · ${scopeTypes[grant.scope]} ${grant.scope === 'bounded' ? (grant.clients ?? []).map(id => clientNames[id]).join(', ') : clientNames[grant.client] ?? ''} · ${environments[grant.environment]} · ${grant.until ? `Ends ${date(grant.until)}` : duration(grant.duration)}`);
   const review = req.reviewers.map(id => {
     const ballot = req.ballots.find(item => item.actor === id);
     return `<span>${escape(actorName(id))} · ${escape(actors[id].duty)}</span>${badge(ballot?.decision ?? 'Pending')}${ballot?.note ? `<small>${escape(ballot.note)}</small>` : ''}`;
@@ -155,12 +164,20 @@ function requestDetail(state, actor, route, req, environment) {
   return `<a class="back-link" href="${route('requests')}">← Review inbox</a>${heading(req.label, `Requested by ${actorName(req.requester)} · ${date(req.submitted)}`)}
     ${card('Request details', `${badge(statuses[req.status] ?? req.status, req.status)}${detailsList([
       ['Reason', req.reason], ['Approval path', req.automatic ?? (req.reviewers.length ? listNames(req.reviewers) : 'Training policy')],
+      ...(g.operator ? [['Requester role', actors[req.requester]?.duty ?? 'System'], ['Requester team', requester?.team ?? 'Access administration']] : []),
+      ...(roster ? [['Access owner', roster.owner ? actorName(roster.owner) : 'Owner needed']] : []),
       ...(environment && requestEnvironment(req) ? [['Environment', environments[requestEnvironment(req)]]] : []),
       ...(req.applied ? [['Applied', date(req.applied)]] : []), ...(req.publishAt ? [['Publish after', date(req.publishAt)]] : []),
       ...(req.attestation ? [['Attestation', req.attestation]] : []),
-    ])}${grants.length ? list(grants.map(escape)) : ''}${req.before || req.after ? details('Before and after', `<div class="gov-diff"><div><strong>Before</strong><pre>${escape(JSON.stringify(req.before ?? null, null, 2))}</pre></div><div><strong>After</strong><pre>${escape(JSON.stringify(req.after ?? req.grants ?? null, null, 2))}</pre></div></div>`) : ''}`)}
+      ...(req.assignmentEvidence ? [['Assignment record', 'Recorded by Neo’s assignment service']] : []),
+    ])}${grants.length ? list(grants.map(escape)) : ''}${g.operator ? (req.grants ?? []).map(grant => detailsList([['What it allows', state.roles[grant.role]?.detail ?? 'Catalog role'], ['Data and sensitivity', tiers[accessTier(state.roles[grant.role])]], ...(grant.task ? [['Investigation', g.operator.tasks[grant.task]?.ticket]] : [])])).join('') : ''}
+    ${req.contextWork && req.requester === actor ? link(route('work', req.contextWork), 'Return to original work') : ''}
+    ${preview ? detailsList([['Impact preview', `${preview.records} work items in scope · ${preview.workers} active workforce identities match the restriction criterion`], ['Rule version', req.after.version], ['State after approval', req.after.status]]) : ''}
+    ${req.before || req.after || req.assignmentEvidence ? details('Before and after', `<div class="gov-diff"><div><strong>Before</strong><pre>${escape(JSON.stringify(req.before ?? null, null, 2))}</pre></div><div><strong>After</strong><pre>${escape(JSON.stringify(req.after ?? req.grants ?? null, null, 2))}</pre></div></div>`) : ''}`)}
     ${review.length ? card('Approval ballots', list(review)) : ''}
-    ${eligible ? card('Cast a ballot', form('decide', input('note', 'Decision note (required for a denial)', '', 'maxlength="200"'), `<button type="submit" name="decision" value="deny" class="button">Deny</button>${primary('Approve', 'approve')}`, req.id)) : ''}
+    ${eligible ? card('Cast a ballot', reviewerAvailable(g, actor)
+      ? `<p>Decline access if it does not match the person’s work.</p>${form('decide', input('note', 'Decision note (required for a denial)', '', 'maxlength="200"'), `<button type="submit" name="decision" value="deny" class="button">Deny</button>${primary('Approve', 'approve')}`, req.id)}`
+      : '<p>Complete approver training before reviewing this request.</p>') : ''}
     ${publish ? card('Publish a role version', form('release', req.status === 'staged' ? input('start', 'Schedule publication (optional)', '', 'type="datetime-local"') : '', primary(req.status === 'ready' ? 'Stage approved version' : 'Publish staged version', req.status === 'ready' ? 'stage' : 'publish'), req.id)) : ''}
     ${req.kind === 'breakglass' && req.status === 'applied' ? card('Independent emergency review', req.reviewed ? detailsList([['Reviewed by', actorName(req.reviewed.actor)], ['Review finding', req.reviewed.note]]) : actor === 'privacy' && req.requester !== actor ? form('emergency-review', input('reason', 'Review finding'), primary('Record review'), req.id) : '<p>Waiting for an independent Privacy review.</p>') : ''}
     ${g.events.some(event => event.request === req.id && event.type === 'Alert') ? card('Review alerts', list(g.events.filter(event => event.request === req.id && event.type === 'Alert').map(event => escape(event.message)))) : ''}`;
@@ -177,7 +194,7 @@ function toolAccessFields(lookupMode, simulation, lookupTool, environment) {
   return `${lookupMode && simulation?.advanced ? select('lookupTool', 'Lookup system', phiLookupSystems, lookupTool) : ''}
     ${select('person', 'Subject', subjects, lookupMode ? 'sam' : 'nora')}
     ${select('token', 'Token audience', { workforce: 'Workforce', partner: 'Client or broker', member: 'Member', service: 'Service or agent', ...(simulation?.advanced ? { provider: 'Treating provider' } : {}) }, 'workforce')}
-    ${lookupMode ? input('lookup', 'Exact synthetic member ID', '', 'required maxlength="24" autocomplete="off"') : select('resource', 'Work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.type !== 'member' && (!item.demo || simulation?.advanced)))), 'CLM-101')}
+    ${lookupMode ? input('lookup', 'Exact synthetic member ID', '', 'required maxlength="24" autocomplete="off"') : select('resource', 'Work item', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.type !== 'member' && (!item.demo || simulation?.advanced) && (!item.operator || environment)))), 'CLM-101')}
     ${lookupMode ? '' : select('action', 'Action', { read: 'Read', edit: 'Edit', pay: 'Release payment' }, 'read')}
     ${environmentPicker(environment)}
     ${select('purpose', 'Purpose of use', { operations: 'Assigned operations', review: 'Authorized review', support: 'Member support' })}
@@ -199,6 +216,38 @@ export function accessScreen(route, result, id, simulation, environment) {
       ${form(isLookup ? 'lookup' : 'check', toolAccessFields(isLookup, simulation, lookupTool, environment), primary(isLookup ? 'Submit member lookup' : 'Evaluate access'))}`)}
     ${decisionPanel(result)}
     ${result && result.outcome !== 'Deny' && result.input?.surface !== 'Navigation' ? card('Record activity', form('open', `${number('minutes', 'Simulated viewing time (minutes)', 2, 1, 30)}${result.input.action === 'edit' && !isLookup ? input('change', 'Synthetic replacement status', 'Reviewed') : ''}`, primary(result.input.action === 'pay' ? 'Release synthetic payment' : result.input.action === 'edit' && !isLookup ? 'Save synthetic edit' : 'Open record and log view'))) : ''}`;
+}
+
+export function operatorWorkScreen(state, actor, route, id, environment, opened) {
+  const g = state.governance;
+  if (!g.operator) return heading('My work', 'No work is available.');
+  const person = actors[actor].person;
+  const summary = teamTrends(state, actor, environment);
+  const ownRequests = g.requests.filter(request => request.contextWork && request.requester === actor && requestInEnvironment(request, environment));
+  const assigned = Object.entries(g.operator.tasks).filter(([, task]) => task.person === person);
+  const clientWork = person === 'sam' ? ['STATUS-101', 'COVER-101'] : [];
+  const notifications = ownRequests.filter(request => ['applied', 'denied'].includes(request.status));
+  if (!id) return `${heading('My work', 'Open assigned work and follow access requests.')}
+    ${clientWork.length ? card('Client work', list(clientWork.map(key => link(route('work', key), operatorWork[key].label)))) : ''}
+    ${assigned.length ? card('Investigations', list(assigned.map(([key, item]) => `${link(route('work', key), item.ticket)} · ${escape(operatorWork[key].label)} · ${escape(item.status)}`))) : ''}
+    ${summary ? card('Team client trends', list(summary.trends.map(trend => `<div><strong>${escape(trend.label)}</strong><small>${trend.count} affected clients · ${escape(trend.clients.map(client => clientNames[client]).join(', '))}</small></div>`))) : ''}
+    ${card('Access notifications', notifications.length ? list(notifications.map(request => `<div><strong>${escape(request.label)}</strong><small>${request.status === 'applied' ? 'Approved' : 'Declined'}</small></div>${link(route('requests', request.id), 'View request')}${request.status === 'applied' ? link(route('work', request.contextWork), 'Resume work') : ''}`)) : '<p>No access updates.</p>')}`;
+  const row = operatorWork[id];
+  const task = g.operator.tasks[id];
+  const { result } = workDecision(state, actor, id, environment);
+  const back = link(route('work'), 'Back to my work');
+  if (!row || result.hardDenied || result.restricted || (task && task.person !== person) || (!person)) {
+    return `${heading('Work unavailable', 'You are not authorized to view this record.')}${back}`;
+  }
+  const applied = ownRequests.find(request => request.contextWork === id && request.status === 'pending');
+  const canRequest = result.missingGrant && (id === 'STATUS-101' || task?.status === 'Open');
+  return `${back}${heading(row.label, task ? `${task.ticket} · ${task.status}` : clientNames[row.client])}
+    ${result.outcome !== 'Deny' ? card('Record view', opened?.operatorOpened === id
+      ? list(result.outcome === 'Mask' ? result.fields.map(escape) : row.fields.map(escape))
+      : form('work-open', '', primary('Open record'), id)) : card('Access required', `<p>${escape(task?.status === 'Closed' ? 'This investigation is closed.' : canRequest ? `You need ${tiers[row.dataClass].toLowerCase()} access for this work.` : accessText(result))}</p>
+      ${applied ? link(route('requests', applied.id), 'View pending request') : canRequest ? form('work-request', `${detailsList([['Role', state.roles[task ? 'claim-diagnostics' : 'claim-status'].name], ['Scope', clientNames[row.client]], ['Data', tiers[row.dataClass]], ...(!task ? [['Access window', '8 hours']] : [])])}
+        ${task ? input('end', 'Access ends', isoLocal(g.now + 5 * day), `type="datetime-local" min="${isoLocal(g.now + 60_000)}" max="${isoLocal(g.now + 5 * day)}" required`) : ''}${input('reason', 'Reason for access')}`, primary('Request access'), id) : ''}`)}
+    ${task?.status === 'Open' ? card('Investigation status', form('work-close', '', primary('Close investigation'), id)) : ''}`;
 }
 
 function policies(state, actor, route, toolId) {
@@ -265,9 +314,11 @@ function privacy(state, actor, route, environment) {
   const g = state.governance;
   const grants = grantsInEnvironment(state, environment);
   return `${heading('Sensitive-member controls', 'Review member classifications, approved groups, and lookup alerts.', environment ? '' : link(route('check', 'lookup'), 'Try member lookup', true))}
-    ${card('Classifications', list(Object.entries(work).filter(([, item]) => item.type === 'member').map(([id, item]) => `<strong>${escape(id)}</strong><small>${escape(clientNames[item.client])}</small>${badge(groupOptions(g)[g.privacy[id] ?? ''])}`)))}
+    ${card('Classifications', list(Object.entries(work).filter(([id, item]) => item.type === 'member' && (!item.operator || g.operator)
+      && (!g.operator || Object.hasOwn(groupOptions(g, actor), g.privacy[id] ?? item.privacy ?? ''))).map(([id, item]) => `<strong>${escape(id)}</strong><small>${escape(clientNames[item.client])}</small>${badge(groupOptions(g, actor)[g.privacy[id] ?? item.privacy ?? ''])}`)))}
     ${card('Approved access groups', list(['vip-reviewer', 'risk-reviewer'].map(role => `${escape(state.roles[role]?.name ?? role)} · ${new Set(grants.filter(grant => grant.role === role).map(grant => grant.person)).size} active holders`)))}
-    ${editable(actor) ? card('Propose a classification change', form('privacy', `${select('resource', 'Synthetic member', Object.fromEntries(Object.keys(work).filter(id => work[id].type === 'member').map(id => [id, id])))}${select('classification', 'Classification', groupOptions(g), '', false)}${input('reason', 'Reason for reclassification')}`, primary('Submit for approval'))) : ''}
+    ${editable(actor) || (g.operator && classEditors.includes(actor)) ? card('Propose a classification change', form('privacy', `${select('resource', 'Synthetic member', Object.fromEntries(Object.keys(work).filter(id => work[id].type === 'member' && (!work[id].operator || g.operator)
+      && Object.hasOwn(groupOptions(g, actor), g.privacy[id] ?? work[id].privacy ?? '')).map(id => [id, id])))}${select('classification', 'Classification', groupOptions(g, actor), '', false)}${input('reason', 'Reason for reclassification')}`, primary('Submit for approval'))) : ''}
     ${isApprover(actor) ? card('Privacy alerts', list(eventsInEnvironment(state, environment).filter(item => item.type === 'Alert').map(item => `${date(item.at)} · ${escape(item.message)}`))) : ''}`;
 }
 
@@ -279,8 +330,8 @@ function reachForm(g) {
 function audit(state, actor, route, result, environment) {
   if (!['privacy', 'security'].includes(actor)) return heading('Audit', 'Switch to the Privacy reviewer or Security official to inspect access evidence.');
   const g = state.governance;
-  const events = eventsInEnvironment(state, environment);
-  const grants = grantsInEnvironment(state, environment);
+  const events = eventsInEnvironment(state, environment, actor);
+  const grants = grantsInEnvironment(state, environment).filter(grant => classRoleVisible(g, grant.role, actor));
   const filtered = events.filter(event => (!result?.filters?.person || [event.subject, event.actor].includes(result.filters.person))
     && (!result?.filters?.tool || event.tool === result.filters.tool)
     && (!result?.filters?.event || event.type === result.filters.event));
@@ -298,7 +349,7 @@ function audit(state, actor, route, result, environment) {
     return `<strong>${escape(name)}</strong><small>${escape(rolesText(state, [...new Set(roles)]) || 'No active assignments')} · ${usage.length} allowed actions${usage.length ? ` across ${escape(toolsText([...new Set(usage.map(item => item.tool))]))} · last seen ${date(usage[0].at)}` : ' · no usage recorded'}</small>${actions.length ? `<small>${escape(actions.join(', '))}</small>` : ''}`;
   });
   return `${heading('Access audit', 'See who held access, who used it, and which role version supported a decision.')}
-    ${card('Reconstruct access at a point in time', form('replay', `${select('resource', 'Resource', display(Object.fromEntries(Object.entries(work).filter(([, item]) => g.demo || !item.demo))), 'CLM-101')}${environmentPicker(environment)}${select('action', 'Action', { read: 'Read', edit: 'Edit', pay: 'Release payment' }, 'read')}${input('time', 'As of', isoLocal(g.now), 'type="datetime-local" required')}${g.demo ? input('from', 'Usage window starts (optional)', '', 'type="datetime-local"') : ''}`, primary('Run reconstruction')) + (result?.could ? `<div class="gov-columns"><div><h3>Could access</h3>${result.could.length ? list(result.could.map(item => `${escape(names[item.person])} · ${escape(item.outcome)} · ${escape(item.versions.join(', '))}`)) : '<p>No authorized identities at this time.</p>'}</div><div><h3>${result.from === undefined ? 'Did access in the prior 24 hours' : 'Did access in the selected window'}</h3>${result.did.length ? list(result.did.map(item => `${escape(names[item.subject])} · ${date(item.at)}`)) : '<p>No record views or edits for that period.</p>'}</div></div>` : ''))}
+    ${card('Reconstruct access at a point in time', form('replay', `${select('resource', 'Resource', display(Object.fromEntries(Object.entries(work).filter(([, item]) => (g.demo || !item.demo) && (g.operator || !item.operator)))), 'CLM-101')}${environmentPicker(environment)}${select('action', 'Action', { read: 'Read', edit: 'Edit', pay: 'Release payment' }, 'read')}${input('time', 'As of', isoLocal(g.now), 'type="datetime-local" required')}${g.demo ? input('from', 'Usage window starts (optional)', '', 'type="datetime-local"') : ''}`, primary('Run reconstruction')) + (result?.could ? `<div class="gov-columns"><div><h3>Could access</h3>${result.could.length ? list(result.could.map(item => `${escape(names[item.person])} · ${escape(item.outcome)} · ${escape(item.versions.join(', '))}`)) : '<p>No authorized identities at this time.</p>'}</div><div><h3>${result.from === undefined ? 'Did access in the prior 24 hours' : 'Did access in the selected window'}</h3>${result.did.length ? list(result.did.map(item => `${escape(names[item.subject])} · ${date(item.at)}`)) : '<p>No record views or edits for that period.</p>'}</div></div>` : ''))}
     ${environment ? '' : card('Audit a cross-client read', reachForm(g))}
     ${card('Usage by identity', list(usage))}
     ${card('Recent evidence', `${g.demo ? form('audit-filter', select('person', 'Identity filter', { '': 'All identities', ...names }, result?.filters?.person ?? '', false)
@@ -408,6 +459,18 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
       return result.error ? result : { destination: ['requests', result.request.id], message: 'Submitted for independent approval.' };
     }
     case 'identity-inbox': return response(queueDemoIdentity(state, actor, data), 'Queued for the next mock identity synchronization.');
+    case 'reviewer-event': return response(updateApprover(state, actor, data), 'Approver status updated.');
+    case 'work-request': {
+      const result = submitWorkRequest(state, actor, id, data);
+      return result.error ? result : { destination: ['requests', result.request.id], message: 'Request submitted.' };
+    }
+    case 'work-open': {
+      const { input, result } = workDecision(state, actor, id, data.environment);
+      if (!operatorWork[id] || result.outcome === 'Deny') return { error: 'This record is unavailable.' };
+      logDecision(state, input, result, { opened: true });
+      return { result: { operatorOpened: id }, message: 'Record opened.' };
+    }
+    case 'work-close': return response(closeInvestigation(state, actor, id, data.environment), 'Investigation closed.');
     case 'narrow-capability': return response(narrowCapability(state, actor, id, Number(data.minutes), data.reason), 'Capability duration shortened.');
     case 'actor': return { actor: Object.hasOwn(actors, data.actor) ? data.actor : 'admin' };
     case 'clock':
@@ -442,7 +505,12 @@ export function handleGovernance(state, actor, action, id, data, lastResult) {
       if (after.length === before.length) return { error: 'This relationship already has the requested state.' };
       return submit({ kind: 'relationship', target: data.person, before, after, reason: data.reason, label: `Relationship change · ${names[data.person]}` });
     }
-    case 'privacy': return submit({ kind: 'privacy', target: data.resource, before: g.privacy[data.resource] ?? '', after: data.classification, reason: data.reason, label: `Classification change for ${data.resource}` });
+    case 'privacy': {
+      const target = rulesOf(g, 'group').find(rule => rule.key === data.classification && !rule.parent);
+      const prior = rulesOf(g, 'group').find(rule => rule.key === (g.privacy[data.resource] ?? work[data.resource]?.privacy) && !rule.parent);
+      if (g.operator && (![target, prior].filter(Boolean).every(rule => !rule.editors || rule.editors.includes(actor)) || (data.classification && target?.status !== 'active'))) return { error: 'An authorized class editor must submit this change.' };
+      return submit({ kind: 'privacy', target: data.resource, before: g.privacy[data.resource] ?? '', after: data.classification, reason: data.reason, label: `Classification change for ${data.resource}` });
+    }
     case 'audit-filter':
       return g.demo && ['security', 'privacy'].includes(actor) ? { auditResult: { filters: { person: data.person, tool: data.tool, event: data.kind } } } : { error: 'Use an authorized audit identity.' };
     case 'reach': return checkReportReach(state, data.person, actor, data.tool, data.environment);
@@ -583,18 +651,24 @@ export function testScenarios(state, actor, route, page, environment, verificati
     ${card('Identity verification', form('verification-outcome', select('outcome', 'Verification result', { success: 'Successful', failure: 'Unsuccessful', expired: 'Expired' }, verificationResult), primary('Save verification scenario')))}
     ${actor === 'security' ? card('Test a failure', controlScenario()) : ''}
     ${editable(actor) ? card('Downstream tool refresh', consumerScenario(state)) : ''}
-    ${identityOperator ? card('Record an identity event', identityEventForm(g)) + card('Mock HR and Okta feed', `${identityFeedForm(g)}<p>Advance demo time to process queued events.</p>`) : ''}
+    ${identityOperator ? card('Record an identity event', identityEventForm(g)) + card('Mock HR and Okta feed', `${identityFeedForm(g)}<p>Advance demo time to process queued events.</p>`)
+      + (g.operator ? card('Approver lifecycle and training', form('reviewer-event', select('reviewer', 'Approver', Object.fromEntries(reviewerIds.map(id => [id, actorName(id)])))
+        + select('operation', 'Event', { move: 'Move to another team', leave: 'Leave the company', train: 'Complete approver training', lapse: 'Training lapsed' })
+        + select('team', 'New team for a move', { Operations: 'Operations', Claims: 'Claims', Engineering: 'Engineering' }), primary('Apply approver event'))) : '') : ''}
     ${auditor ? card('Access decision testing', `${actor === 'security' ? `<p>${link(route('check'), 'Open access simulator')}</p>` : ''}<p>${link(route('scenarios', 'lookup-coverage'), 'Lookup coverage')}</p>`)
       + card('Audit a cross-client read', reachForm(g)) : ''}`;
 }
 
 function oversight(state, actor, route, page, period, environment) {
   const g = state.governance;
-  const tabs = { review: 'Review queue', policy: 'Policy controls', exception: 'Exceptions', identity: 'Identity feed', service: 'Service access', reports: 'Access reports', emergency: 'Break-glass usage' };
+  const tabs = { review: 'Review queue', policy: 'Policy controls', exception: 'Exceptions', identity: 'Identity feed', service: 'Service access', reports: 'Access reports', emergency: 'Break-glass usage',
+    ...(g.operator ? { restrictions: 'Restriction rules', owners: 'Owners and approvers', classes: 'Sensitive classes' } : {}) };
   const selected = Object.hasOwn(tabs, page) ? page : 'review';
   const people = identityNames(g);
-  const roleNames = display(state.roles);
+  const roleNames = display(Object.fromEntries(Object.entries(state.roles).filter(([id]) => classRoleVisible(g, id, actor))));
   const reviewerNames = Object.fromEntries(reviewerIds.map(id => [id, actorName(id)]));
+  const classNames = groupOptions(g, actor);
+  const coverageName = id => coverageTargets[id] ?? tools[id.split(':')[1]] ?? classNames[id.split(':')[1]] ?? 'Restricted resource';
   const manage = editable(actor);
   const auditRole = ['security', 'privacy'].includes(actor);
   const requests = g.requests.filter(request => requestInEnvironment(request, environment));
@@ -609,6 +683,36 @@ function oversight(state, actor, route, page, period, environment) {
     return entries.length ? list(entries) : '<p>No approved changes yet.</p>';
   };
   const screens = {
+    restrictions: () => card('Access restriction rules', rules('restriction', rule => `${escape(rule.label)} · v${rule.version} · ${escape(rule.status)}`))
+      + (manage ? card('Propose a restriction change', controlForm('restriction', select('key', 'Rule to change', { '': 'Create a rule', ...Object.fromEntries(rulesOf(g, 'restriction').map(item => [item.key, item.label])) }, '', false)
+        + input('label', 'Rule name', '', 'maxlength="60"') + select('client', 'Client', { '': 'Any', ...clientNames }, '', false)
+        + select('network', 'Network', { '': 'Any', ...display(networks) }, '', false)
+        + select('contract', 'Partner agreement', { '': 'Any', ...partnerContracts }, '', false)
+        + select('tool', 'Tool', { '': 'Any', ...tools }, '', false)
+        + select('classification', 'Sensitive class', { ...classNames, '': 'Any' }, '', false)
+        + select('attribute', 'Restriction', { country: 'Require a worker country', entity: 'Require an employing entity', all: 'Deny everyone in scope' })
+        + input('required', 'Required worker country or entity', 'US', 'maxlength="80"') + checkbox('retire', 'Retire this rule'))) : ''),
+    owners: () => {
+      const entries = Object.entries(g.operator.coverage).filter(([key]) => !key.startsWith('class:') || Object.hasOwn(classNames, key.slice(6)));
+      return card('Owner and approver assignments', Object.entries(g.operator.approvers).map(([id, profile]) => `<span class="gov-badge">${escape(actorName(id))} · ${profile.status !== 'active' ? 'Inactive' : profile.trained ? 'Trained' : 'Training required'}</span>`).join(' ')
+        + list(entries.map(([id, roster]) => `<div><strong>${escape(coverageName(id))}</strong><small>Owner ${escape(roster.owner ? actorName(roster.owner) : 'needed')} · ${escape(listNames(roster.reviewers))} · Review by ${date(roster.reviewAt)}</small></div>${roster.needsReview || roster.reviewers.filter(id => reviewerAvailable(g, id)).length < 2 ? badge('Review coverage') : ''}`)))
+        + (manage ? card('Propose or recertify coverage', controlForm('coverage', select('target', 'Tool, resource or class', Object.fromEntries(entries.map(([id]) => [id, coverageName(id)])))
+          + select('owner', 'Accountable owner', reviewerNames) + `<fieldset class="gov-options"><legend>Approvers</legend>${reviewerIds.map(id => checkbox(`reviewer-${id}`, actorName(id))).join('')}</fieldset>`)) : '');
+    },
+    classes: () => {
+      const classes = rulesOf(g, 'group').filter(rule => !rule.parent && maySeeClass(rule, actor));
+      const editors = ['security', 'privacy'].includes(actor);
+      return card('Sensitive member classes', list(classes.map(rule => `<div><strong>${escape(rule.label)}</strong><small>${escape(rule.status ?? 'active')} · Editors ${escape(listNames(rule.editors ?? classEditors))} · Grantors ${escape(listNames(rule.grantors ?? []))} · Visible to ${escape(listNames(rule.viewers ?? []))}${rule.team ? ` · Team ${escape(rule.team)}` : ''}${rule.people?.length ? ` · Named holders ${escape(rule.people.map(id => names[id]).join(', '))}` : ''}</small></div>`)))
+        + (editors ? card('Propose a class change', controlForm('group', select('key', 'Class to change', { '': 'Create a class', ...Object.fromEntries(classes.map(rule => [rule.key, rule.label])) }, '', false)
+          + input('label', 'Class name', '', 'maxlength="60"')
+          + select('role', 'Dedicated published role', { '': 'Keep existing role', ...display(Object.fromEntries(Object.entries(state.roles).filter(([, role]) => role.permissions.includes('member-lookup')))) }, '', false)
+          + select('missing', 'Without approved access', { deny: 'Deny with a generic message', mask: 'Show a masked read' })
+          + select('editors', 'Who can edit', { 'privacy,security': 'Privacy and Security', privacy: 'Privacy', security: 'Security' })
+          + select('grantors', 'Who can grant', { 'admin,security': 'Access administration and Security', 'admin,security,privacy': 'Access administration, Security and Privacy', 'security,privacy': 'Security and Privacy', privacy: 'Privacy' })
+          + select('viewers', 'Who can see this class and its holders', { 'admin,security,privacy': 'Access administration, Security and Privacy', 'security,privacy': 'Security and Privacy', privacy: 'Privacy' })
+          + select('team', 'Eligible team', { '': 'Any approved team', ...Object.fromEntries(teams.map(team => [team, team])) }, '', false)
+          + select('person', 'Named eligible person', { '': 'None', ...people }, '', false) + checkbox('retire', 'Retire this class'))) : '');
+    },
     review: () => {
       if (!auditRole) return '<p class="empty">Switch to Privacy or Security to see review items.</p>';
       const items = requests.filter(request => request.kind === 'breakglass' && request.status === 'applied');
@@ -633,9 +737,12 @@ function oversight(state, actor, route, page, period, environment) {
         + number('count', 'Approvals required', 2, 1, 4) + select('training', 'Required training', { '': 'None', edi: 'EDI', falcor: 'Falcor' }, '', false)
         + number('maxHours', 'Maximum duration (hours)', 24, 1, 2160) + number('reviewDays', 'Review interval (days)', 30, 1, 365)
         + checkbox('allowStanding', 'Allow standing assignments')) : readOnly)
-      + card('Approved team policies', rules('team-policy', rule => `${escape(rule.team)} · ${escape(tools[rule.tool])} · ${escape(rule.mode)} · ${rule.reviewerCount} approvals · ${rule.maxHours} hours maximum`)),
+      + card('Approved team policies', rules('team-policy', rule => `${escape(rule.team)} · ${escape(tools[rule.tool])} · ${escape(rule.mode)} · ${rule.reviewerCount} approvals · ${rule.maxHours} hours maximum`))
+      + (g.operator ? card('Delegation ceilings', rules('ceiling', rule => `${escape(actorName(rule.manager))} · ${escape(roleNames[rule.role])} · ${escape(scopeTypes[rule.scope])} · ${escape(tiers[rule.tier])}`)
+        + (manage ? controlForm('ceiling', select('manager', 'Team lead', Object.fromEntries(Object.keys(coveringTeams).map(id => [id, actorName(id)])))
+          + select('role', 'Catalog role', roleNames, 'claims-examiner') + select('scope', 'Assignable scope', scopeTypes, 'client') + select('tier', 'Assignable data tier', tiers, 'phi')) : '')) : ''),
     exception: () => card('Non-production data exception', manage ? environment === 'production' ? '<p>This form is available in non-production environments.</p>' : controlForm('data-exception',
-      select('person', 'Named user', people) + select('resource', 'Synthetic record', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.data === 'identified'))))
+      select('person', 'Named user', people) + select('resource', 'Synthetic record', display(Object.fromEntries(Object.entries(work).filter(([, item]) => item.data === 'identified' && (!item.operator || g.operator)))))
       + (environment ? '' : select('environment', 'Non-production environment', { test: 'Test', staging: 'Staging', development: 'Development' }))
       + number('minutes', 'Read-only exception duration (minutes)', 15, 1, 60)) : readOnly)
       + card('Exact lookup exception', manage ? controlForm('lookup-exception',
@@ -643,10 +750,10 @@ function oversight(state, actor, route, page, period, environment) {
         + number('limit', 'Maximum lookups per ten minutes', 6, 4, 12) + number('minutes', 'Exception duration (minutes)', 15, 1, 60)) : readOnly)
       + card('Approved exceptions', rules('data-exception', rule => `${escape(names[rule.person])} · ${escape(work[rule.resource].label)} · ${escape(environments[rule.environment])} · ${rule.until > g.now ? 'Ends' : 'Expired'} ${date(rule.until)}`)
         + rules('lookup-exception', rule => `${escape(names[rule.person])} · ${escape(phiLookupSystems[rule.tool])} · ${rule.limit} exact lookups per ten minutes · ${rule.until > g.now ? 'Ends' : 'Expired'} ${date(rule.until)}`))
-      + card('Sensitive access groups', manage ? controlForm('group', input('label', 'Classification name', '', 'maxlength="60" required')
+      + card('Sensitive access groups', manage || (g.operator && classEditors.includes(actor)) ? controlForm('group', input('label', 'Classification name', '', 'maxlength="60" required')
         + select('role', 'Published member lookup role', display(Object.fromEntries(Object.entries(state.roles).filter(([, role]) => role.permissions.includes('member-lookup')))))
         + select('missing', 'Without this role', { deny: 'Deny with a generic message', mask: 'Show a masked read' })
-        + select('parent', 'Parent classification for a subgroup', { ...groupOptions(g), '': 'None' }, '', false)
+        + select('parent', 'Parent classification for a subgroup', { ...classNames, '': 'None' }, '', false)
         + select('client', 'Client for a subgroup', clientNames)) + rules('group', rule => `${escape(rule.label)} · ${escape(roleNames[rule.role] ?? rule.role)}${rule.parent ? ` · ${escape(clientNames[rule.client])} subgroup` : ''}`) : readOnly),
     identity: () => {
       if (!['identity', 'security', 'admin'].includes(actor)) return '<p class="empty">Switch to an identity administrator to see the identity feed.</p>';
@@ -666,9 +773,10 @@ function oversight(state, actor, route, page, period, environment) {
         ${manage && grant.idKey && grant.until > g.now ? form('narrow-capability', number('minutes', 'Shorter remaining duration (minutes)', 1, 1, 30) + input('reason', 'Reason for narrowing'), primary('Shorten capability'), grant.idKey) : ''}`))),
     reports: () => {
       if (!auditRole) return '<p class="empty">Switch to Privacy or Security to see access reports.</p>';
-      const active = grantsInEnvironment(state, environment);
-      const observed = eventsInEnvironment(state, environment);
-      const groups = [{ label: 'VIP', role: 'vip-reviewer' }, { label: 'High-risk', role: 'risk-reviewer' }, ...rulesOf(g, 'group')];
+      const active = grantsInEnvironment(state, environment).filter(grant => classRoleVisible(g, grant.role, actor));
+      const observed = eventsInEnvironment(state, environment, actor);
+      const groups = [...(g.operator ? [] : [{ label: 'VIP', role: 'vip-reviewer' }, { label: 'High-risk', role: 'risk-reviewer' }]), ...rulesOf(g, 'group')]
+        .filter(group => group.status !== 'retired' && maySeeClass(group, actor));
       const use = (person, tool, client) => observed.filter(event => event.subject === person && event.tool === tool && (!client || event.client === client)
         && ['Record opened', 'Record edited', 'Payment released', 'Lookup'].includes(event.type) && ['Allow', 'Mask'].includes(event.outcome));
       return card('Access and usage by tool', Object.entries(tools).map(([tool, label]) => details(label, list(active.filter(grant => roleTool(state.roles[grant.role]) === tool).map(grant => {

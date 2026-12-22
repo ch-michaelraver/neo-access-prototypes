@@ -34,6 +34,33 @@ export const permissions = {
   'own-claim': { name: 'View own claim', detail: 'Open a claim through a recorded member or representative relationship.', tool: 'claims' },
   'feed-write': { name: 'Write intake records', detail: 'Use a scoped service capability to write intake records.', tool: 'edi' },
   bootstrap: { name: 'Make the first administrator assignment', detail: 'Initialize access in a fresh environment.', tool: 'platform' },
+  'delegate-team': { name: 'Assign approved team roles', detail: 'Assign existing catalog roles to team members within the approved ceiling.', tool: 'platform', screens: 'User Management → Assign a role', data: 'Team and role assignments' },
+  'claim-status': { name: 'Read claim status and dates', detail: 'See whether a claim is processing and when its status changed.', tool: 'claims', screens: 'My work → Claim processing status', data: 'Processing status and dates. Claim contents are excluded.' },
+  'claim-diagnostics': { name: 'Read task diagnostics', detail: 'Read diagnostic fields for an approved engineering investigation.', tool: 'claims', screens: 'My work → Assigned investigation', data: 'Diagnostic fields for that investigation only' },
+  'plan-design': { name: 'Read plan design', detail: 'See coverage and enrollment details for an assigned client.', tool: 'plans', screens: 'My work → Client plan design', data: 'Plan design. Member claims are excluded.' },
+};
+
+export const permissionContext = {
+  view: ['Plan Intentions → Plan details', 'Plan design and configuration'],
+  edit: ['Plan Intentions → Draft editor', 'Draft plan configuration'],
+  review: ['Plan Intentions → Findings', 'Plan findings and review notes'],
+  export: ['Plan Intentions → Summaries', 'Plan summaries for the assigned client'],
+  manage: ['User Management → Actions', 'User and role assignments for the client'],
+  'edi-read': ['EDI → Assigned exceptions', 'Feed error details from the assigned queue'],
+  'edi-edit': ['EDI → Partner configuration', 'Feed and partner settings within scope'],
+  'claim-read': ['Claims → Assigned claims', 'Claim details within the approved assignment'],
+  'claim-edit': ['Claims → Claim editor', 'Assigned claim details and status'],
+  reassign: ['Claims → Work queue', 'Claims routing and assigned operators'],
+  'claim-pay': ['Claims → Payment release', 'Approved claim payment details'],
+  'member-lookup': ['Falcor → Member lookup', 'Minimum lookup fields for matching authorized members'],
+  'restricted-vip': ['Falcor → Approved member records', 'Records in the approved sensitive class'],
+  'restricted-risk': ['Falcor → Approved member records', 'Identifying fields for authorized records'],
+  'insight-read': ['Conversational Insights → Authorized conversations', 'Permitted transcripts, summaries and derived views'],
+  'report-read': ['Governed reports → Reports', 'De-identified reports or an approved sample'],
+  'broker-read': ['Client tools → Client reports', 'Reports for the represented client'],
+  'own-claim': ['Member portal → Claims', 'Own or authorized represented claims'],
+  'feed-write': ['EDI → Intake staging', 'The intake record named in the capability'],
+  bootstrap: ['Governance → Enforcement', 'First administrator assignment in an approved recovery window'],
 };
 
 const teamGrants = [

@@ -90,7 +90,7 @@ export function renderAccessActivity({ actor, environment, data, route, title })
   const { requests, timeline, now } = data.governance;
   const subject = actors[actor].person;
   const requestsById = new Map(requests.map(request => [request.id, request]));
-  const visible = eventsInEnvironment(data, environment).filter(event => {
+  const visible = eventsInEnvironment(data, environment, actor).filter(event => {
     const request = requestsById.get(event.request);
     return !subject || (request ? request.requester === actor : event.subject === subject);
   });

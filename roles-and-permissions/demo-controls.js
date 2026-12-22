@@ -4,6 +4,7 @@ const minute = 60_000;
 export const controlNames = {
   authority: 'Grant authority', 'team-policy': 'Team approval policy', 'data-exception': 'Non-production data exception',
   'lookup-exception': 'Lookup exception', group: 'Sensitive access group', nominee: 'Bootstrap eligibility', ownership: 'Service ownership',
+  ceiling: 'Delegation ceiling', restriction: 'Restriction rule', coverage: 'Owner and approver coverage',
 };
 export const teams = ['Operations', 'Benefits Support', 'Claims'];
 export const reviewerIds = ['edi', 'claims', 'privacy', 'security'];
